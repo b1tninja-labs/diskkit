@@ -7,6 +7,7 @@ pub mod guid;
 pub mod mbr;
 pub mod part;
 pub mod probe;
+pub mod readers;
 pub mod source;
 
 pub use guid::Guid;

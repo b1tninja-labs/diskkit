@@ -428,3 +428,13 @@ fn mbr_errors_are_wrapped() {
         }))
     );
 }
+
+#[test]
+fn mbr_record_past_the_source_end_is_reported_by_validation() {
+    // The extended record (index 1) ends at block 56; the source holds 40 blocks.
+    let img = mbr_image(true);
+    assert_eq!(
+        read_mbr(&img[..40 * 512], Caps::default()),
+        Err(ReadError::Mbr(mbr::Error::PastEnd { index: 1 }))
+    );
+}

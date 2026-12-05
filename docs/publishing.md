@@ -25,12 +25,25 @@ The three are separate crates, not one Cargo workspace, so the workflow publishe
 CLI with `cargo publish` from `diskkit-cli/`, not `cargo publish -p`. Moving to a workspace would be a layout change for the
 owner to decide; the order above would then be `cargo publish -p diskkit`, then `-p diskkit-cli`.
 
-### Path dependencies that must change (not changed yet)
+### Path dependencies (changed 2026-12-05)
 
-- `diskkit-cli/Cargo.toml`: `diskkit = { path = ".." }` becomes `diskkit = { version = "0.1", path = ".." }`. Cargo ignores
-  the path when publishing and uses the version, and uses the path in a checkout.
-- `diskkit-vhdx-cli/Cargo.toml`: `vhdkit = { path = "../../vhdkit" }` has no published counterpart; the crate stays
-  `publish = false` for good unless `vhdkit` is published and the dependency becomes a version dependency.
+Each sibling dependency now carries `version = "0.1.0"` next to its `path`: `diskkit-cli` has
+`diskkit = { version = "0.1.0", path = ".." }`; `diskkit-vhdx-cli` has the same for `diskkit`, `diskkit-cli` and
+`vhdkit` (`../../vhdkit`). Cargo uses the path in a checkout and the version when packaging.
+
+### `cargo package` results (2026-12-05, nothing uploaded)
+
+- `diskkit`: `cargo package` **verifies** (34 files, 298 KiB, 83 KiB compressed; the verify build compiles).
+- `diskkit-cli`: `cargo package` stops with "no matching package named `diskkit` found, location searched: crates.io
+  index", because `diskkit` is not published yet. This is expected and only goes away once `diskkit` 0.1.0 is on
+  crates.io. Its `cargo package --list` is clean (see below).
+- `diskkit-vhdx-cli`: the same error, for `diskkit` (and it will then need `diskkit-cli` and `vhdkit` published as well).
+  It stays `publish = false`.
+
+**What blocks each crate:** `diskkit` is ready except for the owner's steps below (token, first publish). `diskkit-cli`
+is blocked on `diskkit` being published first, and then on its own first publish and trusted-publisher entry.
+`diskkit-vhdx-cli` is blocked on `diskkit`, `diskkit-cli` and `vhdkit` all being published, and is not meant to be
+published at all unless the owner decides so.
 
 ## One-time setup, in order (the owner does these)
 

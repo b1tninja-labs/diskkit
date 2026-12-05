@@ -2,6 +2,7 @@
 
 pub mod gpt;
 pub mod guid;
+pub mod mbr;
 
 pub use guid::Guid;
 

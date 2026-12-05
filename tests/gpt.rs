@@ -2,7 +2,51 @@
 //! Stubs only: each is `#[ignore]`d with its ROADMAP.md row id and is filled in when the row is built, never deleted.
 
 use diskkit::Guid;
-use diskkit::gpt::Attributes;
+use diskkit::gpt::{Attributes, Entry, Error, Header};
+
+// Every image below is hand-built from docs/sources.md (UEFI 2.10 Tables 5.5 and 5.6 offsets); the integer byte order
+// is the unverified little-endian assumption, so these tests state that assumption, they do not confirm it.
+const BLOCK: usize = 512;
+const ESP: [u8; 16] = [
+    0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B,
+];
+
+fn put(buf: &mut [u8], off: usize, bytes: &[u8]) {
+    buf[off..off + bytes.len()].copy_from_slice(bytes);
+}
+
+/// A 512-byte header read from LBA 1: 128 entries of 128 bytes at LBA 2, usable LBAs 34..=2047.
+fn header_block() -> Vec<u8> {
+    let mut b = vec![0u8; BLOCK];
+    put(&mut b, 0, b"EFI PART");
+    put(&mut b, 8, &0x0001_0000u32.to_le_bytes());
+    put(&mut b, 12, &92u32.to_le_bytes());
+    put(&mut b, 16, &0xAABB_CCDDu32.to_le_bytes());
+    put(&mut b, 24, &1u64.to_le_bytes());
+    put(&mut b, 32, &2047u64.to_le_bytes());
+    put(&mut b, 40, &34u64.to_le_bytes());
+    put(&mut b, 48, &2013u64.to_le_bytes());
+    put(&mut b, 56, &[0x11; 16]);
+    put(&mut b, 72, &2u64.to_le_bytes());
+    put(&mut b, 80, &128u32.to_le_bytes());
+    put(&mut b, 84, &128u32.to_le_bytes());
+    put(&mut b, 88, &0x1234_5678u32.to_le_bytes());
+    b
+}
+
+/// One 128-byte entry: ESP type, `StartingLBA` 40, `EndingLBA` 99, attributes 5, name "EFI".
+fn entry_bytes() -> Vec<u8> {
+    let mut e = vec![0u8; 128];
+    put(&mut e, 0, &ESP);
+    put(&mut e, 16, &[0x22; 16]);
+    put(&mut e, 32, &40u64.to_le_bytes());
+    put(&mut e, 40, &99u64.to_le_bytes());
+    put(&mut e, 48, &5u64.to_le_bytes());
+    for (i, c) in "EFI".encode_utf16().enumerate() {
+        put(&mut e, 56 + 2 * i, &c.to_le_bytes());
+    }
+    e
+}
 
 #[test]
 #[ignore = "gpt.crc: not built; see ROADMAP.md"]
@@ -43,32 +87,240 @@ fn zero_guid_is_unused() {
 }
 
 #[test]
-#[ignore = "gpt.header: not built; see ROADMAP.md"]
-fn header_fields_at_offsets() {}
+fn header_fields_at_offsets() {
+    // Hand-built from Table 5.5: each field has a distinct value, so a wrong offset shows.
+    let h = Header::parse(&header_block(), 1).unwrap();
+    assert_eq!(h.header_size, 92);
+    assert_eq!(h.header_crc32, 0xAABB_CCDD);
+    assert_eq!(h.my_lba, 1);
+    assert_eq!(h.alternate_lba, 2047);
+    assert_eq!(h.first_usable_lba, 34);
+    assert_eq!(h.last_usable_lba, 2013);
+    assert_eq!(h.disk_guid, Guid::from_bytes([0x11; 16]));
+    assert_eq!(h.partition_entry_lba, 2);
+    assert_eq!(h.number_of_entries, 128);
+    assert_eq!(h.size_of_entry, 128);
+    assert_eq!(h.entry_array_crc32, 0x1234_5678);
+    // Equal first and last usable LBA is allowed (LastUsableLBA is inclusive).
+    let mut b = header_block();
+    put(&mut b, 48, &34u64.to_le_bytes());
+    assert!(Header::parse(&b, 1).is_ok());
+}
 
 #[test]
-#[ignore = "gpt.header: not built; see ROADMAP.md"]
-fn bad_signature_or_header_size_rejected() {}
+fn bad_signature_or_header_size_rejected() {
+    let mut b = header_block();
+    b[0] = b'X';
+    assert_eq!(Header::parse(&b, 1), Err(Error::BadSignature));
+
+    let mut b = header_block();
+    put(&mut b, 8, &0x0002_0000u32.to_le_bytes());
+    assert_eq!(Header::parse(&b, 1), Err(Error::BadRevision(0x0002_0000)));
+
+    for size in [0u32, 91, 513, u32::MAX] {
+        let mut b = header_block();
+        put(&mut b, 12, &size.to_le_bytes());
+        assert_eq!(Header::parse(&b, 1), Err(Error::BadHeaderSize(size)));
+    }
+    // 512 (the whole block) is the largest allowed size.
+    let mut b = header_block();
+    put(&mut b, 12, &512u32.to_le_bytes());
+    assert!(Header::parse(&b, 1).is_ok());
+
+    // Reserved fields: offset 20, and the tail after HeaderSize.
+    let mut b = header_block();
+    b[20] = 1;
+    assert_eq!(Header::parse(&b, 1), Err(Error::ReservedNotZero));
+    let mut b = header_block();
+    b[511] = 1;
+    assert_eq!(Header::parse(&b, 1), Err(Error::ReservedNotZero));
+
+    // FirstUsableLBA above LastUsableLBA.
+    let mut b = header_block();
+    put(&mut b, 40, &2014u64.to_le_bytes());
+    assert_eq!(Header::parse(&b, 1), Err(Error::BadUsableRange));
+
+    // A block shorter than HeaderSize (even 92) is a bad size; an empty slice is truncated.
+    assert_eq!(
+        Header::parse(&header_block()[..91], 1),
+        Err(Error::BadHeaderSize(92))
+    );
+    assert_eq!(Header::parse(&[], 1), Err(Error::Truncated));
+    let mut b = header_block();
+    put(&mut b, 12, &300u32.to_le_bytes());
+    assert_eq!(Header::parse(&b[..200], 1), Err(Error::BadHeaderSize(300)));
+}
 
 #[test]
-#[ignore = "gpt.header: not built; see ROADMAP.md"]
-fn my_lba_must_match_where_it_was_read() {}
+fn my_lba_must_match_where_it_was_read() {
+    // The backup header sits at the last LBA with MyLBA and AlternateLBA swapped (5.3.1; hand-built).
+    let mut b = header_block();
+    put(&mut b, 24, &2047u64.to_le_bytes());
+    put(&mut b, 32, &1u64.to_le_bytes());
+    assert!(Header::parse(&b, 2047).is_ok());
+    assert_eq!(
+        Header::parse(&b, 1),
+        Err(Error::MyLbaMismatch {
+            expected: 1,
+            found: 2047
+        })
+    );
+    assert_eq!(
+        Header::parse(&header_block(), 2047),
+        Err(Error::MyLbaMismatch {
+            expected: 2047,
+            found: 1
+        })
+    );
+}
+
+/// An array of `n` entries of `size` bytes with the sample entry in slot 0.
+fn array(n: usize, size: usize) -> Vec<u8> {
+    let mut a = vec![0u8; n * size];
+    a[..128].copy_from_slice(&entry_bytes());
+    a
+}
 
 #[test]
-#[ignore = "gpt.entries: not built; see ROADMAP.md"]
-fn entry_fields_at_offsets() {}
+fn entry_fields_at_offsets() {
+    // Hand-built from Table 5.6; a 256-byte entry size checks that Reserved from 128 is stepped over.
+    let h = Header::parse(&header_block(), 1).unwrap();
+    let a = array(128, 128);
+    let got: Vec<Entry> = h
+        .entries(&a, 1 << 20)
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(got.len(), 1);
+    let e = &got[0];
+    assert_eq!(e.type_guid, Guid::from_bytes(ESP));
+    assert_eq!(e.unique_guid, Guid::from_bytes([0x22; 16]));
+    assert_eq!((e.starting_lba, e.ending_lba), (40, 99));
+    assert_eq!(e.attributes, Attributes(5));
+    assert_eq!(e.name_units(), &[0x45, 0x46, 0x49]);
+    assert_eq!(e.name[3..], [0u16; 33]);
+
+    let mut b = header_block();
+    put(&mut b, 80, &4u32.to_le_bytes());
+    put(&mut b, 84, &256u32.to_le_bytes());
+    let h = Header::parse(&b, 1).unwrap();
+    let mut a = array(4, 256);
+    a[256..384].copy_from_slice(&entry_bytes());
+    // Junk in the Reserved tail of entry 0 (offset 128 on) must be stepped over, not read as an entry.
+    put(&mut a, 128, &[0xFF; 16]);
+    let got: Vec<_> = h
+        .entries(&a, 1 << 20)
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(got.len(), 2);
+    assert_eq!(h.entry_array_range(1 << 20), Ok(0..1024));
+
+    // A used entry outside the usable range, or ending before it starts, is an error item.
+    for (start, end) in [(99u64, 40u64), (33, 99), (40, 2014)] {
+        let mut a = array(128, 128);
+        put(&mut a, 32, &start.to_le_bytes());
+        put(&mut a, 40, &end.to_le_bytes());
+        let h = Header::parse(&header_block(), 1).unwrap();
+        let first = h.entries(&a, 1 << 20).unwrap().next().unwrap();
+        assert_eq!(first, Err(Error::EntryOutOfRange));
+    }
+}
 
 #[test]
-#[ignore = "gpt.entries: not built; see ROADMAP.md"]
-fn entry_size_not_128_times_power_of_two_rejected() {}
+fn entry_size_not_128_times_power_of_two_rejected() {
+    for size in [0u32, 8, 64, 127, 129, 192, 384, 1000] {
+        let mut b = header_block();
+        put(&mut b, 84, &size.to_le_bytes());
+        let h = Header::parse(&b, 1).unwrap();
+        assert_eq!(
+            h.entry_array_range(usize::MAX),
+            Err(Error::BadEntrySize(size))
+        );
+        assert!(matches!(
+            h.entries(&[], usize::MAX),
+            Err(Error::BadEntrySize(_))
+        ));
+    }
+    for size in [128u32, 256, 512, 4096] {
+        let mut b = header_block();
+        put(&mut b, 84, &size.to_le_bytes());
+        assert!(
+            Header::parse(&b, 1)
+                .unwrap()
+                .entry_array_range(usize::MAX)
+                .is_ok()
+        );
+    }
+}
 
 #[test]
-#[ignore = "gpt.entries: not built; see ROADMAP.md"]
-fn entry_array_count_over_cap_is_limit_error() {}
+fn entry_array_count_over_cap_is_limit_error() {
+    let mut b = header_block();
+    put(&mut b, 80, &u32::MAX.to_le_bytes());
+    put(&mut b, 84, &(1u32 << 31).to_le_bytes());
+    let h = Header::parse(&b, 1).unwrap();
+    // The huge claim fails against the cap and against a tiny slice without allocating.
+    assert_eq!(h.entry_array_range(1 << 20), Err(Error::ArrayTooLarge));
+    assert_eq!(
+        h.entries(&[0; 16], 1 << 20).err(),
+        Some(Error::ArrayTooLarge)
+    );
+
+    let h = Header::parse(&header_block(), 1).unwrap(); // 16384 bytes
+    assert_eq!(h.entry_array_range(16383), Err(Error::ArrayTooLarge));
+    assert_eq!(h.entry_array_range(16384), Ok(0..16384));
+    // Under the cap but longer than the slice supplied.
+    assert_eq!(
+        h.entries(&[0; 16383], 16384).err(),
+        Some(Error::ArrayTruncated)
+    );
+    assert!(h.entries(&[0; 16384], 16384).is_ok());
+}
 
 #[test]
-#[ignore = "gpt.entries: not built; see ROADMAP.md"]
-fn unused_entries_are_skipped() {}
+fn unused_entries_are_skipped() {
+    let h = Header::parse(&header_block(), 1).unwrap();
+    let mut a = array(128, 128);
+    // Slot 5 has a zero type GUID but junk elsewhere: still unused, never validated.
+    put(&mut a, 5 * 128 + 32, &u64::MAX.to_le_bytes());
+    // Slot 9 is a second used entry.
+    a[9 * 128..10 * 128].copy_from_slice(&entry_bytes());
+    let n = h.entries(&a, 1 << 20).unwrap().flatten().count();
+    assert_eq!(n, 2);
+    assert_eq!(h.entries(&vec![0; 16384], 1 << 20).unwrap().count(), 0);
+}
+
+#[test]
+fn malformed_input_never_panics() {
+    // Sweep: every truncation and every single-bit flip of a header and of an array.
+    let hb = header_block();
+    for len in 0..=hb.len() {
+        let _ = Header::parse(&hb[..len], 1);
+    }
+    for bit in 0..hb.len() * 8 {
+        let mut b = hb.clone();
+        b[bit / 8] ^= 1 << (bit % 8);
+        if let Ok(h) = Header::parse(&b, 1) {
+            let _ = h.entry_array_range(1 << 20);
+            let _ = h.entries(&array(128, 128), 1 << 20).map(Iterator::count);
+        }
+    }
+    let h = Header::parse(&hb, 1).unwrap();
+    let a = array(128, 128);
+    for len in (0..=a.len()).step_by(7) {
+        if let Ok(it) = h.entries(&a[..len], 1 << 20) {
+            let _ = it.count();
+        }
+    }
+    for bit in 0..256 * 8 {
+        let mut b = a.clone();
+        b[bit / 8] ^= 1 << (bit % 8);
+        if let Ok(it) = h.entries(&b, 1 << 20) {
+            let _ = it.count();
+        }
+    }
+}
 
 #[test]
 #[ignore = "gpt.entries.crc: not built; see ROADMAP.md"]

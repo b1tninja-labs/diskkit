@@ -1,0 +1,30 @@
+[package]
+name = "diskkit-cli"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Command-line front end of diskkit: a bounded, read-only look at the partition table of one disk image."
+license = "Apache-2.0"
+# Same rule as the library: publishing is the owner's decision.
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "diskkit-cli"
+path = "src/main.rs"
+
+[dependencies]
+diskkit = { path = ".." }
+
+# Its own workspace: not a member of the root package, so the root crate stays free of I/O.
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }

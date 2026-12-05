@@ -1,3 +1,5 @@
 /target
 *.log
 *.out
+/diskkit-cli/target
+/diskkit-vhdx-cli/target

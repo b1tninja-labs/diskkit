@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use diskkit::Guid;
 use diskkit::crc::crc32;
-use diskkit::gpt::Header;
+use diskkit::gpt::{Copy, Header, Used, select};
 use diskkit::probe::{Kind, Protection, check_protective, probe_kind};
 
 const BLOCK: usize = 512;
@@ -126,4 +126,30 @@ fn windows_written_gpt_header_array_and_guids() {
     }
     assert_eq!(!c, primary.header_crc32);
     assert_eq!(crc32(&z), primary.header_crc32);
+
+    // Selection over the real pair: both copies valid and in agreement, primary used; with the primary damaged the
+    // backup is used and the report says why.
+    let p = Copy {
+        block: primary_block,
+        array,
+    };
+    let b = Copy {
+        block: backup_block,
+        array: backup_array,
+    };
+    let sel = select(Some(p), Some(b), blocks, BLOCK, 1 << 20).expect("select");
+    assert_eq!(sel.used, Used::Primary);
+    assert_eq!(sel.agree, Some(true));
+    let mut bad = primary_block.to_vec();
+    bad[40] ^= 1; // FirstUsableLBA, inside the CRC
+    let sel = select(
+        Some(Copy { block: &bad, array }),
+        Some(b),
+        blocks,
+        BLOCK,
+        1 << 20,
+    )
+    .expect("select");
+    assert_eq!(sel.used, Used::BackupOnly);
+    assert!(sel.primary_fault.is_some());
 }

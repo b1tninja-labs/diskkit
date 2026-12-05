@@ -1,0 +1,63 @@
+name: release
+# Publishes to crates.io with Trusted Publishing (OIDC): no API token is stored in this repository.
+# It runs only when a version tag is pushed, and only after the same checks as `ci` pass.
+# See docs/publishing.md for the one-time setup on crates.io and GitHub. While `publish = false` is set in a
+# Cargo.toml, its publish step refuses, which is the intended safety. Nothing here has been run.
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: rustfmt, clippy
+      - name: The tag names the crate version
+        run: |
+          version="$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          test "refs/tags/v${version}" = "${GITHUB_REF}"
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo doc --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - run: cargo package --list
+      - name: The command-line crate (a separate crate that depends on this one by path)
+        working-directory: diskkit-cli
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+          cargo package --list
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      # Dependency order: the library first, then the command-line crate that depends on it. The CLI's path dependency
+      # must have become a version dependency first (docs/publishing.md); `diskkit-vhdx-cli` depends on `vhdkit` by path
+      # and stays unpublished.
+      - run: cargo publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+      - name: Publish the command-line crate once the index has the library
+        working-directory: diskkit-cli
+        run: |
+          for attempt in 1 2 3 4 5 6; do
+            cargo publish && exit 0
+            sleep 20
+          done
+          exit 1
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

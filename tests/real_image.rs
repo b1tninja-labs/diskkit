@@ -15,6 +15,8 @@ use diskkit::Guid;
 use diskkit::crc::crc32;
 use diskkit::gpt::{Copy, Header, Used, select};
 use diskkit::probe::{Kind, Protection, check_protective, probe_kind};
+use diskkit::readers::{GptCaps, read_gpt};
+use diskkit::source::{ByteSource, Error as SourceError};
 
 const BLOCK: usize = 512;
 
@@ -152,4 +154,58 @@ fn windows_written_gpt_header_array_and_guids() {
     .expect("select");
     assert_eq!(sel.used, Used::BackupOnly);
     assert!(sel.primary_fault.is_some());
+}
+
+/// The dumped head and tail of the disk as a source: reads inside them succeed, any other read fails, so a reader that
+/// wandered outside the GPT structures would be caught.
+struct Sparse<'a> {
+    head: &'a [u8],
+    tail: &'a [u8],
+    blocks: u64,
+}
+
+impl ByteSource for Sparse<'_> {
+    fn len(&self) -> u64 {
+        self.blocks * BLOCK as u64
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), SourceError> {
+        let end = offset + buf.len() as u64;
+        let tail_start = self.len() - self.tail.len() as u64;
+        if end <= self.head.len() as u64 {
+            let o = usize::try_from(offset).unwrap();
+            buf.copy_from_slice(&self.head[o..o + buf.len()]);
+            Ok(())
+        } else if offset >= tail_start && end <= self.len() {
+            let o = usize::try_from(offset - tail_start).unwrap();
+            buf.copy_from_slice(&self.tail[o..o + buf.len()]);
+            Ok(())
+        } else {
+            Err(SourceError::Source)
+        }
+    }
+}
+
+#[test]
+fn read_gpt_over_the_real_disk() {
+    let Some(dir) = dir() else {
+        return;
+    };
+    let (head, tail, blocks) = load(&dir);
+    let src = Sparse {
+        head: &head,
+        tail: &tail,
+        blocks,
+    };
+    let table = read_gpt(&src, BLOCK, GptCaps::default()).expect("read_gpt");
+    assert_eq!(table.used, Used::Primary);
+    assert_eq!(table.agree, Some(true));
+    assert_eq!(table.partitions.len(), 3);
+    // Entries 0 to 2 in order: ESP, MSR, basic data; the ranges are the entries' LBAs times 512, inside the disk.
+    let types: Vec<Guid> = table.partitions.iter().map(|(e, _)| e.type_guid).collect();
+    assert_eq!(types, [ESP, MSR, BASIC]);
+    for (e, r) in &table.partitions {
+        assert_eq!(r.offset, e.starting_lba * 512);
+        assert_eq!(r.len, (e.ending_lba - e.starting_lba + 1) * 512);
+        assert!(r.offset + r.len <= src.len());
+    }
 }

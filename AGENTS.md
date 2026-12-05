@@ -9,7 +9,7 @@ matrix, `docs/sources.md` the specification spine and what is unverified. This f
 
 **State (2026-12-04): M0 is done and most of M1 and M2 is built.** `ByteSource` and `Slice` live in `src/source.rs`
 (`PLAN.md` decision 1 settled by default, reversible). Built: `Guid`, GPT attributes, header, entries and overlap; MBR
-with extended partitions; APM Driver Descriptor Record, entries and map; the probe; partition byte ranges. GPT byte order and the CRC-32 variant are
+with extended partitions; APM Driver Descriptor Record, entries and map; the probe; partition byte ranges; readers over `ByteSource` for MBR, APM and GPT (`src/readers.rs`). GPT byte order and the CRC-32 variant are
 settled by a real Windows-written disk (`docs/sources.md`, Real-image check; test gated on `DISKKIT_REAL_GPT_DIR`). APM
 rows stay `[open]` because their byte order is unverified.
 

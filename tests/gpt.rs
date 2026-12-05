@@ -3,6 +3,9 @@
 
 use diskkit::Guid;
 use diskkit::gpt::{Attributes, Entry, Error, Header};
+use diskkit::probe::{BlockSize, Defect, Protection, check_protective, probe_block_size};
+
+mod common;
 
 // Every image below is hand-built from docs/sources.md (UEFI 2.10 Tables 5.5 and 5.6 offsets); the integer byte order
 // is the unverified little-endian assumption, so these tests state that assumption, they do not confirm it.
@@ -355,18 +358,123 @@ fn attribute_bits_split() {
     assert_eq!(Attributes(1 << 47).type_specific(), 0);
 }
 
-#[test]
-#[ignore = "gpt.blocksize: not built; see ROADMAP.md"]
-fn the_same_disk_at_512_and_4096_bytes() {}
+// The four tests below build their images with `tests/common` (hand-built from docs/sources.md; no specification gives
+// a vector). A 512-byte disk of 2048 blocks and a 4096-byte disk of 256 blocks are the same 1 MiB.
 
 #[test]
-#[ignore = "gpt.blocksize: not built; see ROADMAP.md"]
-fn probe_tries_512_then_4096() {}
+fn the_same_disk_at_512_and_4096_bytes() {
+    // docs/sources.md: minimum FirstUsableLBA is 34 for 512-byte blocks and 6 for 4096-byte blocks; the 16,384-byte
+    // entry array is the same bytes, so LBAs scale with the block size.
+    for (bs, total, first_usable, size) in [
+        (512usize, 2048u64, 34u64, BlockSize::B512),
+        (4096, 256, 6, BlockSize::B4096),
+    ] {
+        let disk = common::gpt_disk_prefix(bs, total);
+        let h = Header::parse(&disk[bs..2 * bs], 1).unwrap();
+        assert_eq!(h.alternate_lba, total - 1);
+        assert_eq!(h.first_usable_lba, first_usable);
+        assert_eq!(h.partition_entry_lba, 2);
+        assert_eq!(probe_block_size(&disk), Some(size));
+        assert_eq!(check_protective(&disk), Protection::Protective);
+        // The same bytes read at the other block size are not a header.
+        let other = if bs == 512 { 4096 } else { 512 };
+        assert!(Header::parse(&disk[other..2 * other], 1).is_err());
+    }
+}
 
 #[test]
-#[ignore = "gpt.protective: not built; see ROADMAP.md"]
-fn protective_mbr_record_checked() {}
+fn probe_tries_512_then_4096() {
+    // Nothing, an MBR only, and a header with the wrong MyLBA: no block size.
+    assert_eq!(probe_block_size(&[]), None);
+    assert_eq!(probe_block_size(&[0u8; 8192]), None);
+    let mut mbr_only = vec![0u8; 8192];
+    mbr_only[..512].copy_from_slice(&common::protective_mbr(2048));
+    assert_eq!(probe_block_size(&mbr_only), None);
+    let mut wrong_lba = common::gpt_disk_prefix(4096, 256);
+    wrong_lba[4096 + 24] = 2; // MyLBA 2, read from LBA 1
+    assert_eq!(probe_block_size(&wrong_lba), None);
+
+    // Only 512 parses; a prefix of just two blocks is enough.
+    let d512 = common::gpt_disk_prefix(512, 2048);
+    assert_eq!(probe_block_size(&d512[..1024]), Some(BlockSize::B512));
+    // Only 4096 parses; a prefix that cuts the second block short is not enough.
+    let d4096 = common::gpt_disk_prefix(4096, 256);
+    assert_eq!(probe_block_size(&d4096), Some(BlockSize::B4096));
+    assert_eq!(probe_block_size(&d4096[..8191]), None);
+
+    // Both parse: 512 is reported (documented order, not a judgment).
+    let mut both = d512.clone();
+    both[4096..8192].copy_from_slice(&common::gpt_header_block(4096, 256));
+    assert_eq!(probe_block_size(&both), Some(BlockSize::B512));
+}
 
 #[test]
-#[ignore = "gpt.protective: not built; see ROADMAP.md"]
-fn missing_protective_mbr_is_reported() {}
+fn protective_mbr_record_checked() {
+    use common::{blank_mbr, protective_mbr, put_record};
+    assert_eq!(
+        check_protective(&protective_mbr(2048)),
+        Protection::Protective
+    );
+    // A disk too big for 32 bits carries 0xFFFFFFFF (Table 5.4); SizeInLBA is not checked.
+    assert_eq!(
+        check_protective(&protective_mbr(1 << 40)),
+        Protection::Protective
+    );
+    // Bytes past 511 are ignored.
+    let mut long = protective_mbr(2048).to_vec();
+    long.extend_from_slice(&[0xFF; 3584]);
+    assert_eq!(check_protective(&long), Protection::Protective);
+
+    let mut b = protective_mbr(2048);
+    b[446 + 8] = 2; // StartingLBA 2
+    assert_eq!(
+        check_protective(&b),
+        Protection::Malformed(Defect::StartNotLba1 { found: 2 })
+    );
+    let mut b = protective_mbr(2048);
+    b[440] = 1; // UniqueMBRDiskSignature must be zero
+    assert_eq!(
+        check_protective(&b),
+        Protection::Malformed(Defect::DiskSignatureNotZero)
+    );
+    let mut b = protective_mbr(2048);
+    b[445] = 1; // Unknown must be zero
+    assert_eq!(
+        check_protective(&b),
+        Protection::Malformed(Defect::UnknownNotZero)
+    );
+    let mut b = protective_mbr(2048);
+    b[446 + 32 + 1] = 7; // record 2: a stray CHS byte, OSType 0 and size 0, so unused but not zero
+    assert_eq!(
+        check_protective(&b),
+        Protection::Malformed(Defect::OtherRecordNotZero { index: 2 })
+    );
+
+    // A real MBR has no 0xEE record.
+    let mut real = blank_mbr();
+    put_record(&mut real, 0, 0x83, 2048, 1000);
+    assert_eq!(check_protective(&real), Protection::NotProtective);
+    assert_eq!(check_protective(&blank_mbr()), Protection::NotProtective);
+    // A protective record next to a used record is a hybrid, not guessed at; so are two used 0xEE records.
+    let mut hybrid = protective_mbr(2048);
+    put_record(&mut hybrid, 1, 0x83, 2048, 1000);
+    assert_eq!(check_protective(&hybrid), Protection::Hybrid);
+    let mut two = protective_mbr(2048);
+    put_record(&mut two, 3, 0xEE, 1, 5);
+    assert_eq!(check_protective(&two), Protection::Hybrid);
+}
+
+#[test]
+fn missing_protective_mbr_is_reported() {
+    // Not fatal: a verdict, never a panic or an error type.
+    assert_eq!(check_protective(&[]), Protection::Missing);
+    assert_eq!(check_protective(&[0u8; 512]), Protection::Missing);
+    let p = common::protective_mbr(2048);
+    assert_eq!(check_protective(&p[..511]), Protection::Missing);
+    let mut swapped = p;
+    swapped.swap(510, 511); // 0x55AA is not 0xAA55
+    assert_eq!(check_protective(&swapped), Protection::Missing);
+    let mut half = p;
+    half[511] = 0;
+    assert_eq!(check_protective(&half), Protection::Missing);
+}

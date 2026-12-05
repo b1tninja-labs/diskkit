@@ -4,6 +4,7 @@ pub mod apm;
 pub mod gpt;
 pub mod guid;
 pub mod mbr;
+pub mod probe;
 
 pub use guid::Guid;
 

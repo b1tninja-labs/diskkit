@@ -15,9 +15,9 @@ path = "src/main.rs"
 # `vhdkit` must be checked out as a sibling of the `diskkit` directory (`../../vhdkit` from here). A clone without it
 # builds only the root crate and `diskkit-cli`; see README.md.
 [dependencies]
-diskkit = { path = ".." }
-diskkit-cli = { path = "../diskkit-cli" }
-vhdkit = { path = "../../vhdkit" }
+diskkit = { version = "0.1.0", path = ".." }
+diskkit-cli = { version = "0.1.0", path = "../diskkit-cli" }
+vhdkit = { version = "0.1.0", path = "../../vhdkit" }
 
 # Its own workspace: not a member of the root package and not part of the default gates.
 [workspace]

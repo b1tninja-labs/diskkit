@@ -20,7 +20,7 @@ name = "diskkit-cli"
 path = "src/main.rs"
 
 [dependencies]
-diskkit = { path = ".." }
+diskkit = { version = "0.1.0", path = ".." }
 
 # Its own workspace: not a member of the root package, so the root crate stays free of I/O.
 [workspace]

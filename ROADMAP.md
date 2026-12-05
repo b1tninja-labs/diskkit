@@ -69,3 +69,12 @@ fact `docs/sources.md` lists as unverified.
 - **D6, caps.** Maximum entry-array bytes (a count times a size read from the image), maximum APM map size, and how many
   logical-block sizes the probe tries (512 and 4096 are the two the UEFI chapter discusses). The specification fixes a
   16,384-byte minimum array but no maximum; the owner picks defaults.
+
+## Command-line tools (plan and status, 2026-12-05)
+
+| Tool | What it does | Exists | Left |
+|---|---|---|---|
+| `diskkit-cli inspect <image>` | lists the partitions of a raw image (MBR, GPT, APM) as a table or one line of JSON; read-only; exit codes 0, 1, 2, 3; no third-party dependencies | built and merged: 15 tests, three mutation checks, run through the VHDX binary on a real Windows disk | a real Linux or macOS run; a real APM image; logical-partition types and APM names should come from the library (`MbrTable` and `ApmTable` carry ranges only) |
+| `diskkit-vhdx inspect <file.vhdx>` | the same through `vhdkit`; a differencing image is refused (exit 3) | built and merged: 5 tests on hand-built images; run on the Windows Server 2025 evaluation disk: GPT, 512-byte blocks, primary copy used and agreeing, three partitions | a mutation check of the parent refusal; CI cannot build it without `vhdkit` beside the repository |
+
+The tools are not rows of the matrix above: they add no obligation to the library, and `docs/cli.md` is their design.

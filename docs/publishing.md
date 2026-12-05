@@ -65,8 +65,9 @@ file ships only if it matches. A search of the list for `.claude`, `vhdx`, `.bin
   publish: if shipping them is not wanted, remove `/docs/**` and `/PLAN.md` from `include`.
 - The test sources are hand-built images in code; none holds a capture.
 
-`diskkit-cli`: not yet checked, because the crate is still being built; run `cargo package --list` in `diskkit-cli/` and
-look for the same things. Its tests write hand-built images to a temp directory and delete them.
+`diskkit-cli` (checked 2026-12-05): `Cargo.toml`, `Cargo.lock`, `Cargo.toml.orig`, `.cargo_vcs_info.json`, `README.md`, `LICENSE`,
+`clippy.toml`, `rust-toolchain.toml`, `rustfmt.toml`, `src/lib.rs`, `src/main.rs` and `tests/cli.rs`. Its tests write hand-built
+images to a temp directory and delete them; nothing from a real disk ships.
 
 ## A release
 
@@ -89,5 +90,5 @@ deliberately and re-read the action's change log.
 | Crate | Done | Could not verify | Needs the user |
 |---|---|---|---|
 | `diskkit` | `Cargo.toml` metadata, `include` list, `release.yml`, this page, package list checked | the workflow has never run; action pins copied, not re-looked-up; the crates.io page not re-read | name check on the day, first publish with a token, the trusted-publisher entry, the `release` environment, the decision whether `docs/sources.md` and `PLAN.md` ship |
-| `diskkit-cli` | covered by `release.yml` and the table above | its `Cargo.toml` and package list (crate in progress) | the path dependency change, its own trusted-publisher entry |
+| `diskkit-cli` | metadata set, package list checked, covered by `release.yml` | the publish step has never run; the path dependency is still a path | the path dependency change, its own trusted-publisher entry |
 | `diskkit-vhdx-cli` | documented as unpublished | n/a | nothing, unless `vhdkit` is published |

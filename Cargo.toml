@@ -10,7 +10,6 @@ repository = "https://github.com/b1tninja-labs/diskkit"
 keywords = ["gpt", "mbr", "partition", "disk", "sans-io"]
 categories = ["filesystem", "parser-implementations"]
 include = ["/src/**", "/tests/*.rs", "/tests/common/**", "/docs/**", "/README.md", "/CHANGELOG.md", "/LICENSE", "/Cargo.toml", "/ROADMAP.md", "/PLAN.md"]
-publish = false # remove once the name is confirmed free: python names.py --crates diskkit
 
 [lints.rust]
 unsafe_code = "forbid"

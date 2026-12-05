@@ -1,5 +1,10 @@
 //! Sans-I/O disk layer: the byte-source trait, partition maps (MBR, GPT, APM) and partition slices, shared by the image and file-system readers
 
+pub mod gpt;
+pub mod guid;
+
+pub use guid::Guid;
+
 /// The name of this crate, as Cargo knows it.
 #[must_use]
 pub const fn name() -> &'static str {

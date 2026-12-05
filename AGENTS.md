@@ -23,7 +23,7 @@ Run these from this directory; all four must pass before a change is done.
     cargo doc --no-deps          # with RUSTDOCFLAGS=-D warnings
 
 The command-line crates are separate: run the same four commands inside `diskkit-cli/` and `diskkit-vhdx-cli/`
-(the second needs `D:\codehdkit` as a sibling directory, so it is not part of the default gates). `docs/cli.md` is their design.
+(the second needs `D:\code\vhdkit` as a sibling directory, so it is not part of the default gates). `docs/cli.md` is their design.
 
 `python -m projecthub shells verify --rust D:/code/diskkit` runs the gate set in one pass once the coordinator has
 registered the project. `cargo test` reports the `#[ignore]` stubs as ignored; that is the expected state of `[open]` rows.

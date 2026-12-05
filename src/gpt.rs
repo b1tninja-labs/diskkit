@@ -45,6 +45,20 @@ pub enum Error {
         /// Array index of the later entry.
         second: usize,
     },
+    /// `AlternateLBA` does not name the other header's location.
+    AlternateLbaMismatch {
+        /// Where the other header must be (LBA 1 for the backup, the last LBA for the primary).
+        expected: u64,
+        /// The value of the `AlternateLBA` field.
+        found: u64,
+    },
+    /// The entry array is not between the primary header and `FirstUsableLBA`, or between `LastUsableLBA` and the
+    /// backup header (or its block arithmetic overflows).
+    ArrayMisplaced,
+    /// The caller supplied no bytes for this copy, or the disk or block size is too small to hold one.
+    CopyAbsent,
+    /// Neither header is valid: there is no GPT (UEFI 2.10 5.3.2). [`examine`] reports why each copy failed.
+    NoValidGpt,
 }
 
 impl fmt::Display for Error {
@@ -73,6 +87,17 @@ impl fmt::Display for Error {
             }
             Self::HeaderCrcMismatch => f.write_str("GPT header CRC does not match"),
             Self::ArrayCrcMismatch => f.write_str("GPT entry array CRC does not match"),
+            Self::AlternateLbaMismatch { expected, found } => {
+                write!(
+                    f,
+                    "AlternateLBA is {found} but the other header is at LBA {expected}"
+                )
+            }
+            Self::ArrayMisplaced => {
+                f.write_str("partition entry array is not between the header and the usable range")
+            }
+            Self::CopyAbsent => f.write_str("no bytes were supplied for this GPT copy"),
+            Self::NoValidGpt => f.write_str("neither GPT header is valid"),
         }
     }
 }
@@ -411,4 +436,165 @@ impl Attributes {
     pub const fn type_specific(self) -> u16 {
         (self.0 >> 48) as u16
     }
+}
+
+/// One GPT copy as the caller read it: the header block and the entry array starting at `PartitionEntryLBA`.
+#[derive(Clone, Copy, Debug)]
+pub struct Copy<'a> {
+    /// The whole logical block holding the header (LBA 1 for the primary, the last LBA for the backup).
+    pub block: &'a [u8],
+    /// The bytes from `PartitionEntryLBA` onward (at least count times size).
+    pub array: &'a [u8],
+}
+
+/// Which copy [`select`] chose (UEFI 2.10 5.3.2 as recorded in `docs/sources.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Used {
+    /// Both copies are valid; the primary is used.
+    Primary,
+    /// The primary is invalid and the backup valid. Restoring the primary is the caller's decision, never done here.
+    BackupOnly,
+    /// The backup is invalid and the primary valid.
+    PrimaryOnly,
+}
+
+/// The outcome of [`select`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Selection {
+    /// Which copy to use.
+    pub used: Used,
+    /// The header of the copy used.
+    pub header: Header,
+    /// With both copies valid, whether they agree: same `DiskGUID`, usable range, entry count and size, and identical
+    /// bytes over the covered array range. `None` when only one copy is valid.
+    pub agree: Option<bool>,
+    /// Why the primary was refused, if it was.
+    pub primary_fault: Option<Error>,
+    /// Why the backup was refused, if it was.
+    pub backup_fault: Option<Error>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Primary,
+    Backup,
+}
+
+fn check_copy(
+    copy: Option<Copy<'_>>,
+    role: Role,
+    disk_blocks: u64,
+    block_size: usize,
+    max_bytes: usize,
+) -> Result<Header, Error> {
+    let copy = copy.ok_or(Error::CopyAbsent)?;
+    if block_size == 0 || disk_blocks < 2 {
+        return Err(Error::CopyAbsent);
+    }
+    let last = disk_blocks - 1;
+    let (here, other) = match role {
+        Role::Primary => (1, last),
+        Role::Backup => (last, 1),
+    };
+    let block = copy.block.get(..block_size).ok_or(Error::Truncated)?;
+    let h = Header::parse(block, here)?;
+    h.verify_header_crc(block)?;
+    h.verify_array_crc(copy.array, max_bytes)?;
+    if h.alternate_lba != other {
+        return Err(Error::AlternateLbaMismatch {
+            expected: other,
+            found: h.alternate_lba,
+        });
+    }
+    let bytes = h.entry_array_range(max_bytes)?.end;
+    let blocks = u64::try_from(bytes.div_ceil(block_size)).map_err(|_| Error::ArrayMisplaced)?;
+    let end = h
+        .partition_entry_lba
+        .checked_add(blocks)
+        .ok_or(Error::ArrayMisplaced)?;
+    let placed = match role {
+        Role::Primary => h.partition_entry_lba > h.my_lba && end <= h.first_usable_lba,
+        Role::Backup => h.partition_entry_lba > h.last_usable_lba && end <= h.my_lba,
+    };
+    if placed {
+        Ok(h)
+    } else {
+        Err(Error::ArrayMisplaced)
+    }
+}
+
+/// Each copy's validity, with the reason when it failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Examined {
+    /// The primary header (LBA 1), or the first reason it was refused.
+    pub primary: Result<Header, Error>,
+    /// The backup header (last LBA), or the first reason it was refused.
+    pub backup: Result<Header, Error>,
+}
+
+/// Validates both copies independently. A copy is valid when its header parses at the expected LBA (`MyLBA`), the
+/// header and entry-array CRCs pass, `AlternateLBA` names the other header, and the entry array lies where 5.3.2 puts
+/// it (primary: after the header and before `FirstUsableLBA`; backup: after `LastUsableLBA` and before the backup
+/// header). `block_size` is the logical block size in bytes; `max_bytes` caps an entry array. Read-only; nothing is
+/// allocated.
+#[must_use]
+pub fn examine(
+    primary: Option<Copy<'_>>,
+    backup: Option<Copy<'_>>,
+    disk_blocks: u64,
+    block_size: usize,
+    max_bytes: usize,
+) -> Examined {
+    Examined {
+        primary: check_copy(primary, Role::Primary, disk_blocks, block_size, max_bytes),
+        backup: check_copy(backup, Role::Backup, disk_blocks, block_size, max_bytes),
+    }
+}
+
+fn agrees(p: &Header, pa: &[u8], b: &Header, ba: &[u8], max_bytes: usize) -> bool {
+    let (Ok(pr), Ok(br)) = (
+        p.entry_array_range(max_bytes),
+        b.entry_array_range(max_bytes),
+    ) else {
+        return false;
+    };
+    p.disk_guid == b.disk_guid
+        && p.first_usable_lba == b.first_usable_lba
+        && p.last_usable_lba == b.last_usable_lba
+        && p.number_of_entries == b.number_of_entries
+        && p.size_of_entry == b.size_of_entry
+        && matches!((pa.get(pr), ba.get(br)), (Some(x), Some(y)) if x == y)
+}
+
+/// Decides which copy to use, read-only and without repairing anything (see [`examine`] for validity).
+///
+/// # Errors
+/// [`Error::NoValidGpt`] when neither copy is valid; call [`examine`] for the reasons.
+pub fn select(
+    primary: Option<Copy<'_>>,
+    backup: Option<Copy<'_>>,
+    disk_blocks: u64,
+    block_size: usize,
+    max_bytes: usize,
+) -> Result<Selection, Error> {
+    let e = examine(primary, backup, disk_blocks, block_size, max_bytes);
+    let fault = |r: &Result<Header, Error>| r.as_ref().err().copied();
+    let (primary_fault, backup_fault) = (fault(&e.primary), fault(&e.backup));
+    let (used, header, agree) = match (e.primary, e.backup) {
+        (Ok(p), Ok(b)) => {
+            let pa = primary.map_or(&[][..], |c| c.array);
+            let ba = backup.map_or(&[][..], |c| c.array);
+            (Used::Primary, p, Some(agrees(&p, pa, &b, ba, max_bytes)))
+        }
+        (Ok(p), Err(_)) => (Used::PrimaryOnly, p, None),
+        (Err(_), Ok(b)) => (Used::BackupOnly, b, None),
+        (Err(_), Err(_)) => return Err(Error::NoValidGpt),
+    };
+    Ok(Selection {
+        used,
+        header,
+        agree,
+        primary_fault,
+        backup_fault,
+    })
 }

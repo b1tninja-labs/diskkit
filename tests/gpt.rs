@@ -2,7 +2,7 @@
 //! Stubs only: each is `#[ignore]`d with its ROADMAP.md row id and is filled in when the row is built, never deleted.
 
 use diskkit::Guid;
-use diskkit::gpt::{Attributes, Entry, Error, Header};
+use diskkit::gpt::{Attributes, Copy, Entry, Error, Header, Used, examine, select};
 use diskkit::probe::{BlockSize, Defect, Protection, check_protective, probe_block_size};
 
 mod common;
@@ -413,17 +413,259 @@ fn entry_array_crc_mismatch_invalidates_header() {
     assert_eq!(h.verify_array_crc(&arr, 100), Err(Error::ArrayTooLarge));
 }
 
-#[test]
-#[ignore = "gpt.backup: not built; see ROADMAP.md"]
-fn primary_bad_backup_good_uses_backup() {}
+// gpt.backup. Hand-built from docs/sources.md (UEFI 2.10 5.3.2 and Table 5.5): a 64-block disk of 512-byte blocks,
+// primary header at LBA 1, its array (4 entries of 128 bytes = one block) at LBA 2, usable LBAs 3..=60, backup array at
+// LBA 61, backup header at LBA 63 (LBA 62 spare). CRCs come from `crc_reference`, not from the crate.
+const DISK: u64 = 64;
+const CAP: usize = 1 << 20;
+
+struct Disk {
+    p_block: Vec<u8>,
+    p_array: Vec<u8>,
+    b_block: Vec<u8>,
+    b_array: Vec<u8>,
+}
+
+fn gpt_header(my: u64, alt: u64, entry_lba: u64, guid: u8, array: &[u8]) -> Vec<u8> {
+    let mut b = header_block();
+    put(&mut b, 24, &my.to_le_bytes());
+    put(&mut b, 32, &alt.to_le_bytes());
+    put(&mut b, 40, &3u64.to_le_bytes());
+    put(&mut b, 48, &60u64.to_le_bytes());
+    put(&mut b, 56, &[guid; 16]);
+    put(&mut b, 72, &entry_lba.to_le_bytes());
+    put(&mut b, 80, &4u32.to_le_bytes());
+    put(&mut b, 84, &128u32.to_le_bytes());
+    put(&mut b, 88, &crc_reference(&array[..512]).to_le_bytes());
+    reseal(&mut b);
+    b
+}
+
+/// Recomputes `HeaderCRC32` over the 92 header bytes after a field was edited.
+fn reseal(b: &mut [u8]) {
+    put(b, 16, &[0; 4]);
+    let crc = crc_reference(&b[..92]);
+    put(b, 16, &crc.to_le_bytes());
+}
+
+fn good_disk() -> Disk {
+    let mut array = vec![0u8; 512];
+    put(&mut array, 0, &entry_bytes());
+    Disk {
+        p_block: gpt_header(1, DISK - 1, 2, 0x11, &array),
+        p_array: array.clone(),
+        b_block: gpt_header(DISK - 1, 1, 61, 0x11, &array),
+        b_array: array,
+    }
+}
+
+fn run(d: &Disk) -> Result<diskkit::gpt::Selection, Error> {
+    let p = Some(Copy {
+        block: &d.p_block,
+        array: &d.p_array,
+    });
+    let b = Some(Copy {
+        block: &d.b_block,
+        array: &d.b_array,
+    });
+    select(p, b, DISK, BLOCK, CAP)
+}
 
 #[test]
-#[ignore = "gpt.backup: not built; see ROADMAP.md"]
-fn both_bad_is_no_gpt() {}
+fn report_says_which_copy_and_whether_they_agree() {
+    let d = good_disk();
+    let s = run(&d).unwrap();
+    assert_eq!(s.used, Used::Primary);
+    assert_eq!(s.agree, Some(true));
+    assert_eq!((s.primary_fault, s.backup_fault), (None, None));
+    assert_eq!(s.header.my_lba, 1);
+
+    // Both valid, different DiskGUID.
+    let mut d = good_disk();
+    d.b_block = gpt_header(DISK - 1, 1, 61, 0x99, &d.b_array);
+    let s = run(&d).unwrap();
+    assert_eq!((s.used, s.agree), (Used::Primary, Some(false)));
+
+    // Both valid, array bytes differ (each copy's own CRC is correct for its own array).
+    let mut d = good_disk();
+    d.b_array[200] ^= 0x40;
+    d.b_block = gpt_header(DISK - 1, 1, 61, 0x11, &d.b_array);
+    let s = run(&d).unwrap();
+    assert_eq!((s.used, s.agree), (Used::Primary, Some(false)));
+
+    // Both valid, usable range differs.
+    let mut d = good_disk();
+    put(&mut d.b_block, 48, &59u64.to_le_bytes());
+    reseal(&mut d.b_block);
+    let s = run(&d).unwrap();
+    assert_eq!((s.used, s.agree), (Used::Primary, Some(false)));
+
+    // Backup bad: the primary alone is used and agreement is not reported.
+    let mut d = good_disk();
+    d.b_array[0] ^= 1; // array CRC no longer matches
+    let s = run(&d).unwrap();
+    assert_eq!((s.used, s.agree), (Used::PrimaryOnly, None));
+    assert_eq!(s.backup_fault, Some(Error::ArrayCrcMismatch));
+    assert_eq!(s.primary_fault, None);
+}
 
 #[test]
-#[ignore = "gpt.backup: not built; see ROADMAP.md"]
-fn report_says_which_copy_and_whether_they_agree() {}
+fn primary_bad_backup_good_uses_backup() {
+    // Bad header CRC.
+    let mut d = good_disk();
+    d.p_block[50] ^= 1;
+    let s = run(&d).unwrap();
+    assert_eq!((s.used, s.agree), (Used::BackupOnly, None));
+    assert_eq!(s.primary_fault, Some(Error::HeaderCrcMismatch));
+    assert_eq!(s.backup_fault, None);
+    assert_eq!(s.header.my_lba, DISK - 1);
+
+    // Bad array CRC.
+    let mut d = good_disk();
+    d.p_array[3] ^= 1;
+    let s = run(&d).unwrap();
+    assert_eq!(s.used, Used::BackupOnly);
+    assert_eq!(s.primary_fault, Some(Error::ArrayCrcMismatch));
+
+    // Primary absent.
+    let d = good_disk();
+    let b = Some(Copy {
+        block: &d.b_block,
+        array: &d.b_array,
+    });
+    let s = select(None, b, DISK, BLOCK, CAP).unwrap();
+    assert_eq!(s.used, Used::BackupOnly);
+    assert_eq!(s.primary_fault, Some(Error::CopyAbsent));
+
+    // AlternateLBA of the primary does not name the backup (CRC re-sealed so only that is wrong).
+    let mut d = good_disk();
+    put(&mut d.p_block, 32, &62u64.to_le_bytes());
+    reseal(&mut d.p_block);
+    let s = run(&d).unwrap();
+    assert_eq!(s.used, Used::BackupOnly);
+    assert_eq!(
+        s.primary_fault,
+        Some(Error::AlternateLbaMismatch {
+            expected: DISK - 1,
+            found: 62
+        })
+    );
+
+    // Primary array reaching FirstUsableLBA (usable starts at 2, array occupies LBA 2).
+    let mut d = good_disk();
+    put(&mut d.p_block, 40, &2u64.to_le_bytes());
+    reseal(&mut d.p_block);
+    assert_eq!(run(&d).unwrap().primary_fault, Some(Error::ArrayMisplaced));
+
+    // Primary array at the header's own LBA.
+    let mut d = good_disk();
+    put(&mut d.p_block, 72, &1u64.to_le_bytes());
+    reseal(&mut d.p_block);
+    assert_eq!(run(&d).unwrap().primary_fault, Some(Error::ArrayMisplaced));
+
+    // Backup array position wrong: inside the usable range, and overlapping the backup header.
+    for lba in [60u64, 63] {
+        let mut d = good_disk();
+        put(&mut d.b_block, 72, &lba.to_le_bytes());
+        reseal(&mut d.b_block);
+        let s = run(&d).unwrap();
+        assert_eq!(s.used, Used::PrimaryOnly);
+        assert_eq!(s.backup_fault, Some(Error::ArrayMisplaced));
+    }
+
+    // Backup's AlternateLBA wrong.
+    let mut d = good_disk();
+    put(&mut d.b_block, 32, &0u64.to_le_bytes());
+    reseal(&mut d.b_block);
+    assert_eq!(
+        run(&d).unwrap().backup_fault,
+        Some(Error::AlternateLbaMismatch {
+            expected: 1,
+            found: 0
+        })
+    );
+}
+
+#[test]
+fn both_bad_is_no_gpt() {
+    let mut d = good_disk();
+    d.p_block[50] ^= 1;
+    d.b_array[0] ^= 1;
+    assert_eq!(run(&d).unwrap_err(), Error::NoValidGpt);
+    assert_eq!(Error::NoValidGpt.to_string(), "neither GPT header is valid");
+    // The reasons stay available to the caller through `examine`.
+    let pc = Copy {
+        block: &d.p_block,
+        array: &d.p_array,
+    };
+    let bc = Copy {
+        block: &d.b_block,
+        array: &d.b_array,
+    };
+    let e = examine(Some(pc), Some(bc), DISK, BLOCK, CAP);
+    assert_eq!(e.primary.unwrap_err(), Error::HeaderCrcMismatch);
+    assert_eq!(e.backup.unwrap_err(), Error::ArrayCrcMismatch);
+    // Neither supplied, a disk too small for two headers, and a zero block size.
+    assert_eq!(select(None, None, DISK, BLOCK, CAP), Err(Error::NoValidGpt));
+    let g = good_disk();
+    let p = Some(Copy {
+        block: &g.p_block,
+        array: &g.p_array,
+    });
+    assert_eq!(select(p, p, 1, BLOCK, CAP), Err(Error::NoValidGpt));
+    assert_eq!(select(p, p, DISK, 0, CAP), Err(Error::NoValidGpt));
+    // The primary supplied as the backup too: its MyLBA is wrong for the backup slot.
+    assert_eq!(
+        select(p, p, DISK, BLOCK, CAP).unwrap().used,
+        Used::PrimaryOnly
+    );
+    // A cap below the array size is a refusal, not an allocation.
+    assert_eq!(select(p, p, DISK, BLOCK, 100), Err(Error::NoValidGpt));
+}
+
+#[test]
+fn backup_selection_never_panics() {
+    // Deterministic sweep: flip every byte of each header of a good disk, and truncate the slices.
+    let g = good_disk();
+    for i in 0..BLOCK {
+        for which in 0..2 {
+            let mut d = Disk {
+                p_block: g.p_block.clone(),
+                p_array: g.p_array.clone(),
+                b_block: g.b_block.clone(),
+                b_array: g.b_array.clone(),
+            };
+            let blk = if which == 0 {
+                &mut d.p_block
+            } else {
+                &mut d.b_block
+            };
+            blk[i] = !blk[i];
+            let _ = run(&d);
+            let _ = examine(
+                Some(Copy {
+                    block: &d.p_block[..i],
+                    array: &d.p_array[..i],
+                }),
+                Some(Copy {
+                    block: &d.b_block[..i],
+                    array: &d.b_array[..i],
+                }),
+                DISK,
+                BLOCK,
+                CAP,
+            );
+        }
+    }
+    // Absurd disk sizes and block sizes.
+    for (disk, bs) in [(u64::MAX, 512), (2, 512), (0, 512), (DISK, usize::MAX)] {
+        let p = Some(Copy {
+            block: &g.p_block,
+            array: &g.p_array,
+        });
+        let _ = select(p, p, disk, bs, usize::MAX);
+    }
+}
 
 /// An all-zero 128-byte slot array of `n` slots with `(slot, start, end)` used entries written in. Hand-built from
 /// docs/sources.md Table 5.6 (type GUID at 0, `StartingLBA` at 32, `EndingLBA` at 40); the usable range is 34..=2013.

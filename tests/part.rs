@@ -1,17 +1,218 @@
 //! Partitions as slices and `FileSource` (`part.*`, M2 and later).
-//! Stubs only: each is `#[ignore]`d with its ROADMAP.md row id and is filled in when the row is built, never deleted.
+//! The `part.slice` tests cover the byte-range arithmetic only; the `Slice` type waits for owner decision 1. Every image
+//! is hand-built from `docs/sources.md` and parsed by the public parsers (GPT and MBR little-endian, APM big-endian: the
+//! unverified assumptions the parser tests already pin). The `part.file` stub stays `#[ignore]`d with its ROADMAP.md row
+//! id and is filled in when the row is built.
+
+use diskkit::apm;
+use diskkit::gpt::{self, Header};
+use diskkit::mbr::Sector;
+use diskkit::part::{ByteRange, Error};
+
+fn put(buf: &mut [u8], off: usize, bytes: &[u8]) {
+    buf[off..off + bytes.len()].copy_from_slice(bytes);
+}
+
+/// Parses one GPT entry with the given LBAs out of a hand-built header (usable range 0 to `u64::MAX`) and array.
+fn gpt_entry(start: u64, end: u64) -> gpt::Entry {
+    let mut h = vec![0u8; 512];
+    put(&mut h, 0, b"EFI PART");
+    put(&mut h, 8, &0x0001_0000u32.to_le_bytes());
+    put(&mut h, 12, &92u32.to_le_bytes());
+    put(&mut h, 24, &1u64.to_le_bytes());
+    put(&mut h, 48, &u64::MAX.to_le_bytes());
+    put(&mut h, 72, &2u64.to_le_bytes());
+    put(&mut h, 80, &1u32.to_le_bytes());
+    put(&mut h, 84, &128u32.to_le_bytes());
+    let header = Header::parse(&h, 1).unwrap();
+    let mut a = vec![0u8; 128];
+    put(&mut a, 0, &[0x28; 16]);
+    put(&mut a, 32, &start.to_le_bytes());
+    put(&mut a, 40, &end.to_le_bytes());
+    header
+        .entries(&a, 1 << 20)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+}
 
 #[test]
-#[ignore = "part.slice: not built; see ROADMAP.md"]
-fn gpt_slice_inclusive_end() {}
+fn gpt_slice_inclusive_end() {
+    // LBAs 40 through 99 inclusive are 60 blocks, not 59.
+    let e = gpt_entry(40, 99);
+    for bs in [512u64, 4096] {
+        let disk = 100 * bs;
+        let r = ByteRange::from_gpt(&e, bs, disk).unwrap();
+        assert_eq!(
+            r,
+            ByteRange {
+                offset: 40 * bs,
+                len: 60 * bs
+            }
+        );
+        // One block short of the end is an error; one block of slack and a huge disk are fine.
+        assert_eq!(ByteRange::from_gpt(&e, bs, disk - bs), Err(Error::PastEnd));
+        assert_eq!(ByteRange::from_gpt(&e, bs, disk - 1), Err(Error::PastEnd));
+        assert_eq!(ByteRange::from_gpt(&e, bs, disk + bs).unwrap(), r);
+        assert_eq!(ByteRange::from_gpt(&e, bs, u64::MAX).unwrap(), r);
+    }
+    // A single-block partition (start == end) is one block long.
+    let one = gpt_entry(7, 7);
+    assert_eq!(
+        ByteRange::from_gpt(&one, 512, 8 * 512).unwrap(),
+        ByteRange {
+            offset: 7 * 512,
+            len: 512
+        }
+    );
+
+    // Block size zero, overflow of count and of the byte offset.
+    assert_eq!(
+        ByteRange::from_gpt(&e, 0, u64::MAX),
+        Err(Error::ZeroBlockSize)
+    );
+    assert_eq!(
+        ByteRange::from_gpt(&gpt_entry(0, u64::MAX), 512, u64::MAX),
+        Err(Error::Overflow)
+    );
+    assert_eq!(
+        ByteRange::from_gpt(&gpt_entry(u64::MAX, u64::MAX), 512, u64::MAX),
+        Err(Error::Overflow)
+    );
+    assert_eq!(
+        ByteRange::from_gpt(&gpt_entry(0, u64::MAX - 1), 2, u64::MAX),
+        Err(Error::Overflow)
+    );
+    // The parser refuses an end below the start, so mutate a parsed entry to reach that case.
+    let mut backwards = gpt_entry(40, 99);
+    backwards.ending_lba = 39;
+    assert_eq!(
+        ByteRange::from_gpt(&backwards, 512, u64::MAX),
+        Err(Error::EndBeforeStart)
+    );
+}
+
+/// A sector whose first record is `start` for `size` blocks, parsed and validated against `disk_blocks`.
+fn mbr_entry(start: u32, size: u32, disk_blocks: u64) -> diskkit::mbr::Entry {
+    let mut b = [0u8; 512];
+    b[510] = 0x55;
+    b[511] = 0xAA;
+    b[446 + 4] = 0x83;
+    b[446 + 8..446 + 12].copy_from_slice(&start.to_le_bytes());
+    b[446 + 12..446 + 16].copy_from_slice(&size.to_le_bytes());
+    let v = Sector::parse(&b).unwrap().validate(disk_blocks).unwrap();
+    *v.entries().next().unwrap()
+}
 
 #[test]
-#[ignore = "part.slice: not built; see ROADMAP.md"]
-fn mbr_slice_uses_size() {}
+fn mbr_slice_uses_size() {
+    // Start 100 for 50 blocks ends at block 150; the size is a count, not an end block.
+    let e = mbr_entry(100, 50, 1000);
+    for bs in [512u64, 4096] {
+        let r = ByteRange::from_mbr(&e, bs, 150 * bs).unwrap();
+        assert_eq!(
+            r,
+            ByteRange {
+                offset: 100 * bs,
+                len: 50 * bs
+            }
+        );
+        assert_eq!(
+            ByteRange::from_mbr(&e, bs, 150 * bs - 1),
+            Err(Error::PastEnd)
+        );
+        assert_eq!(ByteRange::from_mbr(&e, bs, 149 * bs), Err(Error::PastEnd));
+        assert_eq!(ByteRange::from_mbr(&e, bs, 151 * bs).unwrap(), r);
+    }
+    assert_eq!(
+        ByteRange::from_mbr(&e, 0, u64::MAX),
+        Err(Error::ZeroBlockSize)
+    );
+    // Largest 32-bit LBAs with a block size that pushes them past 64 bits.
+    let big = mbr_entry(u32::MAX, u32::MAX, u64::from(u32::MAX) * 2);
+    assert_eq!(
+        ByteRange::from_mbr(&big, 1 << 40, u64::MAX),
+        Err(Error::Overflow)
+    );
+    // Start fits but start plus length does not.
+    assert_eq!(
+        ByteRange::from_mbr(&big, 1 << 32, u64::MAX),
+        Err(Error::Overflow)
+    );
+    assert_eq!(
+        ByteRange::from_mbr(&big, 512, 512 * u64::from(u32::MAX)),
+        Err(Error::PastEnd)
+    );
+}
+
+/// A 512-byte APM entry with `pmPyPartStart` and `pmPartBlkCnt` set (offsets 8 and 12, big-endian).
+fn apm_block(start: u32, count: u32) -> Vec<u8> {
+    let mut b = vec![0u8; apm::BLOCK_SIZE];
+    b[0..2].copy_from_slice(&0x504Du16.to_be_bytes());
+    b[4..8].copy_from_slice(&1u32.to_be_bytes());
+    b[8..12].copy_from_slice(&start.to_be_bytes());
+    b[12..16].copy_from_slice(&count.to_be_bytes());
+    b[48..57].copy_from_slice(b"Apple_HFS");
+    b
+}
 
 #[test]
-#[ignore = "part.slice: not built; see ROADMAP.md"]
-fn apm_slice_uses_block_count() {}
+fn apm_slice_uses_block_count() {
+    let block = apm_block(64, 1000);
+    let e = apm::Entry::parse(&block).unwrap();
+    // The caller picks the block size; 512 is the map's own unit, 4096 only shows the parameter is honoured.
+    for bs in [512u64, 4096] {
+        let disk = 1064 * bs;
+        let r = ByteRange::from_apm(&e, bs, disk).unwrap();
+        assert_eq!(
+            r,
+            ByteRange {
+                offset: 64 * bs,
+                len: 1000 * bs
+            }
+        );
+        assert_eq!(ByteRange::from_apm(&e, bs, disk - 1), Err(Error::PastEnd));
+        assert_eq!(ByteRange::from_apm(&e, bs, disk - bs), Err(Error::PastEnd));
+        assert_eq!(ByteRange::from_apm(&e, bs, disk + 1).unwrap(), r);
+    }
+    assert_eq!(
+        ByteRange::from_apm(&e, 0, u64::MAX),
+        Err(Error::ZeroBlockSize)
+    );
+    let big = apm_block(u32::MAX, u32::MAX);
+    let big = apm::Entry::parse(&big).unwrap();
+    assert_eq!(
+        ByteRange::from_apm(&big, 1 << 33, u64::MAX),
+        Err(Error::Overflow)
+    );
+    assert_eq!(ByteRange::from_apm(&big, 512, 1 << 40), Err(Error::PastEnd));
+}
+
+#[test]
+fn from_blocks_edges_and_error_text() {
+    // An empty range at the very end of the disk fits; one block past it does not.
+    assert_eq!(
+        ByteRange::from_blocks(10, 0, 512, 10 * 512).unwrap(),
+        ByteRange {
+            offset: 5120,
+            len: 0
+        }
+    );
+    assert_eq!(
+        ByteRange::from_blocks(11, 0, 512, 10 * 512),
+        Err(Error::PastEnd)
+    );
+    for e in [
+        Error::ZeroBlockSize,
+        Error::EndBeforeStart,
+        Error::Overflow,
+        Error::PastEnd,
+    ] {
+        let dynamic: &dyn core::error::Error = &e;
+        assert_ne!(dynamic.to_string(), "");
+    }
+}
 
 #[test]
 #[ignore = "part.file: not built; see ROADMAP.md"]

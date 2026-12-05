@@ -6,8 +6,10 @@ pub mod guid;
 pub mod mbr;
 pub mod part;
 pub mod probe;
+pub mod source;
 
 pub use guid::Guid;
+pub use source::{ByteSource, Slice};
 
 /// The name of this crate, as Cargo knows it.
 #[must_use]

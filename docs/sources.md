@@ -51,7 +51,7 @@ Legacy MBR, Table 5.1, in logical block 0:
 
 | Offset | Size | Field | Note |
 |---|---|---|---|
-| 0 | 424 | BootCode | x86 code, not executed by UEFI |
+| 0 | 424 (a typo in the page's Table 5.1, see the second pass below; 440 is right) | BootCode | x86 code, not executed by UEFI |
 | 440 | 4 | UniqueMBRDiskSignature | written by the OS |
 | 444 | 2 | Unknown | firmware must not use |
 | 446 | 64 | PartitionRecord[4] | four 16-byte records |
@@ -187,3 +187,50 @@ The summary-derived items (an 'QSCZ' pmPad example) are not used.
   `sbSIGWord` value and block-unit reconciliation; the MBR "424 versus 440" boot code size noted above.
 - Not read: UEFI figures 5.1 to 5.4; TN1189 after offset 79,846; extended MBR partitions; hybrid MBRs.
 - Not in M0 scope but listed in `PLAN.md`: NTFS and WIM specifications (`ntfskit`, `wimkit`).
+
+## Second pass (2026-12-04): what was settled and what was not
+
+Four more web readings, each by a subagent that fetched the page text (not re-fetched here): UEFI 2.10 chapters 1, 2, 5, 7;
+Apple's Devices-121, 124, 125, 126, 127 and TN1189 (first 39,923 and characters 139,923 to 179,846 verbatim, the rest
+summary only and **not used**); Microsoft Learn pages on partition types; util-linux `include/pt-mbr.h` and
+`libfdisk/src/dos.c` (lines 1 to 1000); Wikipedia's MBR and EBR pages (**secondary**). The kernel's `msdos.c` returned HTTP 429
+and was not read.
+
+### Settled
+
+- **MBR BootCode is 440 bytes.** UEFI 2.10 Table 5.3 (protective MBR) says 440 and the 5.2.1 C struct has
+  `BootStrapCode[440]`; 440 + 4 + 2 + 64 + 2 = 512. Table 5.1's "424" is a typo in the page (0 + 424 leaves bytes 424 to
+  439 unassigned). Read (web), verbatim.
+- **APM `sbSIGWord` is $4552.** Devices-125, Driver Descriptor Record, field sbSig: "should contain the value of the
+  `sbSIGWord` constant ($4552)". Read (web), verbatim. The 'ER' spelling is from a TN1189 summary only. The constant's own
+  definition line was not found. Devices-121 does not give the value.
+- **Partition name** (UEFI 5.3.3 Table 5.6): "Null-terminated string containing a human-readable name"; the type is
+  `CHAR16`, and Table 2.3 (2.3.1) says strings are UCS-2 unless otherwise specified. So the encoding is UCS-2 by that
+  default, not UTF-16; `gpt::Entry` keeps raw 16-bit units, which is consistent with both.
+- **MBR record field byte order, from implementation code, not a specification.** util-linux `pt-mbr.h`:
+  `start_sect[4]` and `nr_sects[4]` are assembled low byte first (`__dos_assemble_4le`), and the signature check is
+  `mbr[510] == 0x55 && mbr[511] == 0xaa`. Wikipedia's table (secondary) agrees ("all multi-byte fields are
+  little-endian"). **Primary specification: none states it** (UEFI and Microsoft Learn are silent; Microsoft calls MBR rules
+  "complex and poorly specified"). So the little-endian reading is now backed by one implementation's code and one
+  secondary page, which is better than before and still not a specification. The two-byte signature reading is confirmed
+  at the byte level by the same code.
+- **Extended partitions (sources are secondary or code, not a specification).** Type codes 0x05, 0x0F and 0x85
+  (util-linux `pt-mbr.h`; Wikipedia says 0x05 CHS, 0x0F LBA; Microsoft's list has only 0x05). The first EBR is at the start
+  of the extended partition. An EBR uses records 1 and 2 only, with the same 0x55 0xAA signature. Record 1's start LBA is
+  relative to the EBR's own sector; record 2 (the link) is relative to the start of the extended partition; a zero second
+  record ends the chain; util-linux rejects a link outside the extended range. The rest of `dos.c` and the kernel were not
+  read. This is enough for a bounded, loop-guarded reader (`mbr.extended`), with the status "built from secondary sources".
+
+### Not settled (UEFI is silent; no source found)
+
+- **GPT integer byte order.** UEFI 2.10 never states it for the disk format. The nearest sentence is 1.9.1, "Supported
+  processors are 'little endian' machines", about CPUs. The partwire fixture and every real GPT reader use little-endian,
+  and the MBR code above is little-endian, but no specification page read says so for GPT.
+- **GPT CRC-32 variant.** Table 5.5 says only "CRC32 checksum ... computing the 32-bit CRC for HeaderSize bytes"; no
+  polynomial, initial value, reflection or final XOR, and no cited standard in section 5. `CalculateCrc32()` (7.5.7) was not
+  read verbatim. The usual zlib CRC-32 is corroborated by the partwire fixture only.
+- **APM byte order.** Not stated on any Apple page read; the Overview and Memory chapters were not fetched.
+- **APM block unit on a non-512 device.** Apple's text says `sbBlkSize` is in bytes and "all drive I/O is done in terms of
+  512-byte logical blocks" regardless of the device (TN1189, Disk Driver Basics), and the Glossary says each physical block
+  is 512 bytes; the partition map fields are described only as "blocks". The explicit "Non-512 Byte Block Devices" section
+  (TN1189 offsets 39,923 to 139,923) was not read verbatim. The crate keeps its 512-only rule.

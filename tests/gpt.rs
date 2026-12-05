@@ -14,6 +14,22 @@ const ESP: [u8; 16] = [
     0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B,
 ];
 
+/// Bit-by-bit CRC-32 (reflected 0xEDB88320, init and final XOR 0xFFFFFFFF), written independently of the crate's table.
+fn crc_reference(data: &[u8]) -> u32 {
+    let mut c = 0xFFFF_FFFFu32;
+    for &b in data {
+        c ^= u32::from(b);
+        for _ in 0..8 {
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
+        }
+    }
+    !c
+}
+
 fn put(buf: &mut [u8], off: usize, bytes: &[u8]) {
     buf[off..off + bytes.len()].copy_from_slice(bytes);
 }
@@ -52,12 +68,59 @@ fn entry_bytes() -> Vec<u8> {
 }
 
 #[test]
-#[ignore = "gpt.crc: not built; see ROADMAP.md"]
-fn crc_published_vector() {}
+fn crc_published_vector() {
+    // No specification publishes a GPT CRC vector (docs/sources.md), so the crate's table-driven CRC is checked against
+    // an independent bit-by-bit reference; the variant itself is pinned by the env-gated real-image test.
+    let mut data = Vec::new();
+    for i in 0..600u32 {
+        data.push(u8::try_from((i * 31 + 7) & 0xFF).unwrap());
+    }
+    for len in [0, 1, 3, 4, 7, 8, 92, 128, 599, 600] {
+        assert_eq!(
+            diskkit::crc::crc32(&data[..len]),
+            crc_reference(&data[..len]),
+            "len {len}"
+        );
+    }
+    let split = diskkit::crc::Crc32::new()
+        .update(&data[..100])
+        .update(&data[100..])
+        .finish();
+    assert_eq!(split, diskkit::crc::crc32(&data));
+}
 
 #[test]
-#[ignore = "gpt.crc: not built; see ROADMAP.md"]
-fn header_crc_zeroes_its_own_field() {}
+fn header_crc_zeroes_its_own_field() {
+    // Hand-built: the stored CRC is computed by the reference over the header with the field zeroed.
+    let mut b = header_block();
+    put(&mut b, 16, &[0; 4]);
+    let crc = crc_reference(&b[..92]);
+    put(&mut b, 16, &crc.to_le_bytes());
+    let h = Header::parse(&b, 1).unwrap();
+    assert_eq!(h.header_crc32, crc);
+    assert_eq!(h.verify_header_crc(&b), Ok(()));
+    // Any byte of the first 92 changed, other than through a recomputed CRC, is a mismatch.
+    for i in (0..92).filter(|i| !(16..20).contains(i)) {
+        let mut c = b.clone();
+        c[i] ^= 1;
+        if let Ok(hc) = Header::parse(&c, 1) {
+            assert_eq!(
+                hc.verify_header_crc(&c),
+                Err(Error::HeaderCrcMismatch),
+                "byte {i}"
+            );
+        }
+    }
+    // A wrong stored value is a mismatch even when the bytes are untouched.
+    let mut w = b.clone();
+    put(&mut w, 16, &(crc ^ 1).to_le_bytes());
+    assert_eq!(
+        Header::parse(&w, 1).unwrap().verify_header_crc(&w),
+        Err(Error::HeaderCrcMismatch)
+    );
+    // A slice shorter than HeaderSize cannot be checked.
+    assert_eq!(h.verify_header_crc(&b[..91]), Err(Error::Truncated));
+}
 
 #[test]
 fn guid_byte_order_esp_vector() {
@@ -326,8 +389,29 @@ fn malformed_input_never_panics() {
 }
 
 #[test]
-#[ignore = "gpt.entries.crc: not built; see ROADMAP.md"]
-fn entry_array_crc_mismatch_invalidates_header() {}
+fn entry_array_crc_mismatch_invalidates_header() {
+    // Hand-built: 128 entries of 128 bytes, with slack after the array that the CRC must not cover.
+    let mut arr = vec![0u8; 128 * 128 + 300];
+    for (i, b) in arr[..128 * 128].iter_mut().enumerate() {
+        *b = u8::try_from((i * 13 + 5) & 0xFF).unwrap();
+    }
+    let mut b = header_block();
+    put(&mut b, 88, &crc_reference(&arr[..128 * 128]).to_le_bytes());
+    let h = Header::parse(&b, 1).unwrap();
+    assert_eq!(h.verify_array_crc(&arr, 1 << 20), Ok(()));
+    arr[128 * 128 + 10] ^= 0xFF; // slack
+    assert_eq!(h.verify_array_crc(&arr, 1 << 20), Ok(()));
+    arr[5000] ^= 1; // covered
+    assert_eq!(
+        h.verify_array_crc(&arr, 1 << 20),
+        Err(Error::ArrayCrcMismatch)
+    );
+    assert_eq!(
+        h.verify_array_crc(&arr[..100], 1 << 20),
+        Err(Error::ArrayTruncated)
+    );
+    assert_eq!(h.verify_array_crc(&arr, 100), Err(Error::ArrayTooLarge));
+}
 
 #[test]
 #[ignore = "gpt.backup: not built; see ROADMAP.md"]

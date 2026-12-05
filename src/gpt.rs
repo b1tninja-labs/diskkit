@@ -34,6 +34,10 @@ pub enum Error {
     ArrayTruncated,
     /// A used entry has `EndingLBA` before `StartingLBA`, or lies outside `FirstUsable`..=`LastUsable`.
     EntryOutOfRange,
+    /// `HeaderCRC32` does not match the header bytes.
+    HeaderCrcMismatch,
+    /// `PartitionEntryArrayCRC32` does not match the entry array bytes.
+    ArrayCrcMismatch,
     /// Two used entries share at least one block (UEFI 2.10 5.3.1: partitions may not overlap).
     Overlap {
         /// Array index of the earlier entry (counting unused slots; the first slot is 0).
@@ -67,6 +71,8 @@ impl fmt::Display for Error {
             Self::Overlap { first, second } => {
                 write!(f, "partition entries {first} and {second} overlap")
             }
+            Self::HeaderCrcMismatch => f.write_str("GPT header CRC does not match"),
+            Self::ArrayCrcMismatch => f.write_str("GPT entry array CRC does not match"),
         }
     }
 }
@@ -195,6 +201,42 @@ impl Header {
             .filter(|&t| t <= max_bytes)
             .ok_or(Error::ArrayTooLarge)?;
         Ok(0..total)
+    }
+
+    /// Checks `HeaderCRC32` against `block`, the same block this header was parsed from: CRC-32 over `HeaderSize` bytes
+    /// with the checksum field read as zero (UEFI 2.10, Table 5.5). Nothing is copied.
+    ///
+    /// # Errors
+    /// [`Error::Truncated`] when `block` is shorter than `HeaderSize`; [`Error::HeaderCrcMismatch`].
+    pub fn verify_header_crc(&self, block: &[u8]) -> Result<(), Error> {
+        let size = usize::try_from(self.header_size).map_err(|_| Error::Truncated)?;
+        let bytes = block.get(..size).ok_or(Error::Truncated)?;
+        let crc = crate::crc::Crc32::new()
+            .update(&bytes[..16])
+            .update(&[0; 4])
+            .update(&bytes[20..])
+            .finish();
+        if crc == self.header_crc32 {
+            Ok(())
+        } else {
+            Err(Error::HeaderCrcMismatch)
+        }
+    }
+
+    /// Checks `PartitionEntryArrayCRC32` against `array`, the bytes from `PartitionEntryLBA`: CRC-32 over count times
+    /// size bytes, slack in the last block excluded. The range is checked against `max_bytes` and `array.len()`
+    /// first.
+    ///
+    /// # Errors
+    /// The errors of [`Header::entries`], and [`Error::ArrayCrcMismatch`].
+    pub fn verify_array_crc(&self, array: &[u8], max_bytes: usize) -> Result<(), Error> {
+        let range = self.entry_array_range(max_bytes)?;
+        let bytes = array.get(range).ok_or(Error::ArrayTruncated)?;
+        if crate::crc::crc32(bytes) == self.entry_array_crc32 {
+            Ok(())
+        } else {
+            Err(Error::ArrayCrcMismatch)
+        }
     }
 
     /// Iterates the used entries of `array`, the bytes starting at `PartitionEntryLBA`. The range is checked against

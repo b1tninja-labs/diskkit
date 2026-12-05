@@ -5,17 +5,114 @@
 //! Every image below is hand-built from `docs/sources.md` (derived offsets from Inside Macintosh: Devices-121 and
 //! Devices-126). Byte order is an unverified big-endian assumption, so these tests pin that assumption, not a fact.
 
-use diskkit::apm::{BLOCK_SIZE, Entry, Error, Map};
+use diskkit::apm::{BLOCK_SIZE, Ddm, DriverDescriptor, Entry, Error, MAX_DRIVERS, Map};
 
 const CAP: u32 = 64;
 
-#[test]
-#[ignore = "apm.ddm: not built; see ROADMAP.md"]
-fn ddm_fields_at_offsets() {}
+/// Builds block 0 by hand from `docs/sources.md` (no vector exists in any source): sbSig 0, sbBlkSize 2, sbBlkCount 4,
+/// sbDrvrCount 16, descriptors from 18 in 8-byte steps (ddBlock 4, ddSize 2, ddType 2). Big-endian is the unverified
+/// assumption of the crate.
+fn ddm_block(
+    sig: u16,
+    blk: u16,
+    count: u32,
+    drivers: &[(u32, u16, u16)],
+    announced: u16,
+) -> Vec<u8> {
+    let mut b = vec![0u8; BLOCK_SIZE];
+    b[0..2].copy_from_slice(&sig.to_be_bytes());
+    b[2..4].copy_from_slice(&blk.to_be_bytes());
+    b[4..8].copy_from_slice(&count.to_be_bytes());
+    b[16..18].copy_from_slice(&announced.to_be_bytes());
+    for (i, (block, size, ty)) in drivers.iter().enumerate() {
+        let at = 18 + i * 8;
+        b[at..at + 4].copy_from_slice(&block.to_be_bytes());
+        b[at + 4..at + 6].copy_from_slice(&size.to_be_bytes());
+        b[at + 6..at + 8].copy_from_slice(&ty.to_be_bytes());
+    }
+    b
+}
 
 #[test]
-#[ignore = "apm.ddm: not built; see ROADMAP.md"]
-fn bad_ddm_signature_rejected() {}
+fn ddm_fields_at_offsets() {
+    let b = ddm_block(0x4552, 512, 0x0001_0002, &[(64, 32, 1), (96, 8, 0x0701)], 2);
+    let d = Ddm::parse(&b).unwrap();
+    assert_eq!(
+        (d.blk_size, d.blk_count, d.drvr_count),
+        (512, 0x0001_0002, 2)
+    );
+    assert_eq!(d.block_size(), 512);
+    let v: Vec<_> = d.drivers().collect();
+    assert_eq!(
+        v,
+        [
+            DriverDescriptor {
+                block: 64,
+                size: 32,
+                kind: 1
+            },
+            DriverDescriptor {
+                block: 96,
+                size: 8,
+                kind: 0x0701
+            },
+        ]
+    );
+}
+
+#[test]
+fn bad_ddm_signature_rejected() {
+    let b = ddm_block(0x504D, 512, 8, &[], 0);
+    assert_eq!(Ddm::parse(&b), Err(Error::BadDdmSignature));
+    assert_eq!(Ddm::parse(&[0u8; BLOCK_SIZE]), Err(Error::BadDdmSignature));
+}
+
+#[test]
+fn ddm_block_size_reported_as_value() {
+    for sz in [0u16, 513, 2048] {
+        let b = ddm_block(0x4552, sz, 1, &[], 0);
+        assert_eq!(Ddm::parse(&b).unwrap().block_size(), sz);
+    }
+}
+
+#[test]
+fn ddm_driver_count_over_room_rejected() {
+    assert_eq!(MAX_DRIVERS, 61);
+    // The last descriptor fits exactly: bytes 18 + 60 * 8 .. 506.
+    let full = vec![(7, 1, 1); MAX_DRIVERS];
+    let b = ddm_block(0x4552, 512, 1, &full, 61);
+    let d = Ddm::parse(&b).unwrap();
+    assert_eq!(d.drivers().count(), 61);
+    assert_eq!(d.drivers().last().unwrap().block, 7);
+    for n in [62u16, 100, 0xFFFF] {
+        let b = ddm_block(0x4552, 512, 1, &[], n);
+        assert_eq!(Ddm::parse(&b), Err(Error::DriverCountTooLarge));
+    }
+}
+
+#[test]
+fn ddm_truncated_rejected() {
+    let b = ddm_block(0x4552, 512, 1, &[(1, 1, 1)], 1);
+    assert_eq!(Ddm::parse(&b[..511]), Err(Error::Truncated));
+    assert_eq!(Ddm::parse(&[]), Err(Error::Truncated));
+}
+
+#[test]
+fn ddm_bit_flip_and_truncation_sweep_never_panics() {
+    let b = ddm_block(0x4552, 512, 9, &[(64, 32, 1), (96, 8, 0x0701)], 2);
+    for i in 0..=b.len() {
+        let _ = Ddm::parse(&b[..i]);
+    }
+    for byte in 0..b.len() {
+        for bit in 0..8 {
+            let mut m = b.clone();
+            m[byte] ^= 1 << bit;
+            if let Ok(d) = Ddm::parse(&m) {
+                assert!(d.drivers().count() <= MAX_DRIVERS);
+            }
+        }
+    }
+}
 
 /// Builds one 512-byte entry: pmSig, pmMapBlkCnt, pmPyPartStart, pmPartBlkCnt, name, type, status at the derived offsets.
 fn entry(sig: u16, map: u32, start: u32, count: u32, name: &str, ty: &str, status: u32) -> Vec<u8> {

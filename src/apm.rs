@@ -1,7 +1,7 @@
 //! Apple Partition Map entries and map walking (`apm.entry`, `apm.map`, `apm.blocksize`).
 //!
 //! Offsets are the derived ones in `docs/sources.md` (Inside Macintosh: Devices-121 and Devices-126, TN1189). Block 0
-//! (the Driver Descriptor Record) is deliberately not parsed: its signature value is unverified (`apm.ddm`). Every
+//! (the Driver Descriptor Record) is parsed by [`Ddm`] (`apm.ddm`); the map parser never reads it. Every
 //! function takes `&[u8]`; nothing here reads a file.
 
 use core::fmt;
@@ -18,6 +18,19 @@ pub const SIG_OLD: u16 = 0x5453;
 
 /// The type string of free space, which is not a partition (Devices-126).
 pub const TYPE_FREE: &[u8] = b"Apple_Free";
+
+/// `sbSIGWord`, `$4552` (Devices-125, verbatim; `docs/sources.md` second pass). The `ER` spelling is from a summary only.
+pub const SIG_DDM: u16 = 0x4552;
+
+/// Offset of the first driver descriptor in block 0 (derived, `docs/sources.md`).
+const DDM_DRIVERS_AT: usize = 18;
+
+/// Size of one driver descriptor: `ddBlock` 4, `ddSize` 2, `ddType` 2 (derived).
+const DDM_DRIVER_LEN: usize = 8;
+
+/// The most driver descriptors the 512-byte record has room for: `(512 - 18) / 8`. Derived arithmetic on the derived
+/// offsets, not a figure any page states.
+pub const MAX_DRIVERS: usize = (BLOCK_SIZE - DDM_DRIVERS_AT) / DDM_DRIVER_LEN;
 
 /// Why a map or an entry was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +49,10 @@ pub enum Error {
     MapSizeMismatch,
     /// A block size other than 512 was requested.
     Unsupported,
+    /// `sbSig` of block 0 is not `$4552` (`apm.ddm`).
+    BadDdmSignature,
+    /// `sbDrvrCount` announces more driver descriptors than the 512-byte record has room for ([`MAX_DRIVERS`]).
+    DriverCountTooLarge,
 }
 
 impl fmt::Display for Error {
@@ -48,6 +65,8 @@ impl fmt::Display for Error {
             Self::MapTooLarge => "partition map is larger than the caller's cap",
             Self::MapSizeMismatch => "partition map entries disagree on the map size",
             Self::Unsupported => "only 512-byte blocks are supported",
+            Self::BadDdmSignature => "driver descriptor record has a bad signature",
+            Self::DriverCountTooLarge => "driver descriptor count does not fit the 512-byte record",
         })
     }
 }
@@ -232,5 +251,77 @@ impl<'a> Iterator for Partitions<'a> {
             }
         }
         None
+    }
+}
+
+/// One driver descriptor of the Driver Descriptor Record (`ddBlock`, `ddSize`, `ddType`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DriverDescriptor {
+    /// `ddBlock`, 4 bytes: first block of the driver.
+    pub block: u32,
+    /// `ddSize`, 2 bytes: driver size in 512-byte blocks (`docs/sources.md`).
+    pub size: u16,
+    /// `ddType`, 2 bytes: raw driver type (TN1189 names 0x0001 and 0x0701), not interpreted.
+    pub kind: u16,
+}
+
+/// The Driver Descriptor Record in block 0 (`apm.ddm`), with the driver descriptors it announces.
+///
+/// Byte order is the unverified big-endian assumption of the module's `be16` and `be32` helpers; `sbSig` is `$4552` (verbatim, Devices-125).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ddm<'a> {
+    /// `sbBlkSize`, offset 2: device block size in bytes, reported as read (zero and non-multiples of 512 included).
+    pub blk_size: u16,
+    /// `sbBlkCount`, offset 4: device size in blocks of `sbBlkSize`.
+    pub blk_count: u32,
+    /// `sbDrvrCount`, offset 16: number of driver descriptors, at most [`MAX_DRIVERS`].
+    pub drvr_count: u16,
+    drivers: &'a [u8],
+}
+
+impl<'a> Ddm<'a> {
+    /// Parses the first 512 bytes of `block` as the Driver Descriptor Record.
+    ///
+    /// `sbDrvrCount` is checked against the room in the record ([`MAX_DRIVERS`], 61) before any descriptor is read; a
+    /// larger count is an error, not clamped. Reserved fields (`sbDevType`, `sbDevId`, `sbData`, `ddPad`) are not
+    /// interpreted.
+    ///
+    /// # Errors
+    /// [`Error::Truncated`] under 512 bytes, [`Error::BadDdmSignature`] unless `sbSig` is `$4552`,
+    /// [`Error::DriverCountTooLarge`] when `sbDrvrCount` exceeds [`MAX_DRIVERS`].
+    pub fn parse(block: &'a [u8]) -> Result<Self, Error> {
+        let b: &'a [u8; BLOCK_SIZE] = block.first_chunk::<BLOCK_SIZE>().ok_or(Error::Truncated)?;
+        if be16(b, 0) != SIG_DDM {
+            return Err(Error::BadDdmSignature);
+        }
+        let drvr_count = be16(b, 16);
+        let n = usize::from(drvr_count);
+        if n > MAX_DRIVERS {
+            return Err(Error::DriverCountTooLarge);
+        }
+        let drivers = &b[DDM_DRIVERS_AT..DDM_DRIVERS_AT + n * DDM_DRIVER_LEN];
+        Ok(Self {
+            blk_size: be16(b, 2),
+            blk_count: be32(b, 4),
+            drvr_count,
+            drivers,
+        })
+    }
+
+    /// `sbBlkSize` in bytes, as read.
+    #[must_use]
+    pub fn block_size(&self) -> u16 {
+        self.blk_size
+    }
+
+    /// The driver descriptors, `sbDrvrCount` of them, in order.
+    pub fn drivers(&self) -> impl Iterator<Item = DriverDescriptor> + 'a {
+        self.drivers
+            .chunks_exact(DDM_DRIVER_LEN)
+            .map(|d| DriverDescriptor {
+                block: u32::from_be_bytes([d[0], d[1], d[2], d[3]]),
+                size: u16::from_be_bytes([d[4], d[5]]),
+                kind: u16::from_be_bytes([d[6], d[7]]),
+            })
     }
 }

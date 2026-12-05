@@ -7,8 +7,9 @@ matrix, `docs/sources.md` the specification spine and what is unverified. This f
 `D:\code\AGENTS.md` for work in this project. Read `docs/layout.md` before adding modules. It is not registered in
 `PORTFOLIO.md` or `projecthub`; the coordinator does that.
 
-**State (2026-12-04): M0 is done, no library code exists.** Do not start M1 (`ByteSource`, `Slice`, GPT) until the owner
-has settled `PLAN.md` owner decision 1, where `ByteSource` lives.
+**State (2026-12-04): M0 is done.** `Guid`, GPT attributes, and byte-slice parsers for GPT header and entries, MBR and APM
+exist (rows built but `[open]` while byte order is unverified). `ByteSource`, `Slice` and everything that reads through
+them wait for `PLAN.md` owner decision 1, where `ByteSource` lives.
 
 ## Commands
 

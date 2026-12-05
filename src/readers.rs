@@ -10,8 +10,9 @@
 //! and APM byte orders carry the caveats recorded there (MBR from util-linux code, APM an unverified assumption).
 
 use crate::part::{self, ByteRange};
+use crate::probe::{self, BlockSize};
 use crate::source::{self, ByteSource};
-use crate::{apm, mbr};
+use crate::{apm, gpt, mbr};
 use core::fmt;
 
 /// Block size both readers use: 512 bytes (`mbr::SECTOR_LEN`, `apm::BLOCK_SIZE`).
@@ -55,6 +56,10 @@ pub enum ReadError {
     Apm(apm::Error),
     /// A partition could not be turned into a byte range of the disk.
     Range(part::Error),
+    /// A GPT header, entry array or selection was refused ([`read_gpt`]).
+    Gpt(gpt::Error),
+    /// [`read_gpt`] was given a logical block size other than 512 or 4096.
+    BlockSize(usize),
 }
 
 impl fmt::Display for ReadError {
@@ -65,6 +70,8 @@ impl fmt::Display for ReadError {
             Self::Extended(e) => write!(f, "extended partition: {e}"),
             Self::Apm(e) => write!(f, "partition map: {e}"),
             Self::Range(e) => write!(f, "partition range: {e}"),
+            Self::Gpt(e) => write!(f, "GPT: {e}"),
+            Self::BlockSize(n) => write!(f, "logical block size {n} is not 512 or 4096"),
         }
     }
 }
@@ -89,6 +96,11 @@ impl From<mbr::ExtendedError> for ReadError {
 impl From<apm::Error> for ReadError {
     fn from(e: apm::Error) -> Self {
         Self::Apm(e)
+    }
+}
+impl From<gpt::Error> for ReadError {
+    fn from(e: gpt::Error) -> Self {
+        Self::Gpt(e)
     }
 }
 impl From<part::Error> for ReadError {
@@ -267,4 +279,195 @@ pub fn read_apm<S: ByteSource + ?Sized>(source: &S, caps: Caps) -> Result<ApmTab
         map_blocks: count,
         partitions,
     })
+}
+
+/// Default for [`GptCaps::max_array_bytes`]: 1 MiB of entry array (8192 entries of 128 bytes). **An owner-tunable
+/// default**: the specification fixes only a 16,384-byte minimum array (`docs/sources.md`), not a maximum.
+pub const DEFAULT_MAX_ARRAY_BYTES: usize = 1 << 20;
+
+/// Limits on how much [`read_gpt`] will read on the strength of what a header claims.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GptCaps {
+    /// The largest entry array (`NumberOfPartitionEntries` x `SizeOfPartitionEntry`, in bytes) that is read.
+    pub max_array_bytes: usize,
+}
+
+impl Default for GptCaps {
+    fn default() -> Self {
+        Self {
+            max_array_bytes: DEFAULT_MAX_ARRAY_BYTES,
+        }
+    }
+}
+
+/// A GPT read through a source: the copy [`gpt::select`] chose and its used entries as byte ranges.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GptTable {
+    /// Which copy was used.
+    pub used: gpt::Used,
+    /// With both copies valid, whether they agree (see [`gpt::Selection::agree`]).
+    pub agree: Option<bool>,
+    /// The header of the copy used.
+    pub header: gpt::Header,
+    /// Why the primary was refused, if it was.
+    pub primary_fault: Option<gpt::Error>,
+    /// Why the backup was refused, if it was.
+    pub backup_fault: Option<gpt::Error>,
+    /// Every used entry of the chosen copy in array order, with the byte range it covers on the disk.
+    pub partitions: Vec<(gpt::Entry, ByteRange)>,
+}
+
+/// One copy as read: the header block (when it could be read), its entry array (empty when it was refused or could not
+/// be read, so [`gpt::examine`] reports why) and the first source failure met.
+struct Raw<const N: usize> {
+    block: Option<[u8; N]>,
+    array: Vec<u8>,
+    fault: Option<source::Error>,
+}
+
+/// Read the header block at `lba`, then, when it parses and its array is under the cap and inside the source, the array.
+fn read_copy<S: ByteSource + ?Sized, const N: usize>(
+    source: &S,
+    lba: u64,
+    max_array_bytes: usize,
+) -> Raw<N> {
+    let mut raw = Raw {
+        block: None,
+        array: Vec::new(),
+        fault: None,
+    };
+    let mut block = [0u8; N];
+    let offset = lba.checked_mul(N as u64).ok_or(source::Error::OutOfRange {
+        offset: u64::MAX,
+        len: N as u64,
+    });
+    if let Err(e) = offset.and_then(|o| source.read_at(o, &mut block)) {
+        raw.fault = Some(e);
+        return raw;
+    }
+    raw.block = Some(block);
+    let Ok(header) = gpt::Header::parse(&block, lba) else {
+        return raw;
+    };
+    // The cap and the entry size are checked inside `entry_array_range`; the source length here, before any allocation.
+    let Ok(range) = header.entry_array_range(max_array_bytes) else {
+        return raw;
+    };
+    let len = range.end;
+    let Some(start) = header.partition_entry_lba.checked_mul(N as u64) else {
+        return raw;
+    };
+    let fits = u64::try_from(len)
+        .ok()
+        .and_then(|l| start.checked_add(l))
+        .is_some_and(|end| end <= source.len());
+    if !fits {
+        return raw;
+    }
+    let mut array = vec![0u8; len];
+    match source.read_at(start, &mut array) {
+        Ok(()) => raw.array = array,
+        Err(e) => raw.fault = Some(e),
+    }
+    raw
+}
+
+fn as_copy<const N: usize>(r: &Raw<N>) -> Option<gpt::Copy<'_>> {
+    r.block.as_ref().map(|b| gpt::Copy {
+        block: &b[..],
+        array: &r.array,
+    })
+}
+
+fn read_gpt_n<S: ByteSource + ?Sized, const N: usize>(
+    source: &S,
+    caps: GptCaps,
+) -> Result<GptTable, ReadError> {
+    let disk_len = source.len();
+    let disk_blocks = disk_len / N as u64;
+    let max = caps.max_array_bytes;
+    let primary = read_copy::<S, N>(source, 1, max);
+    let backup = if disk_blocks >= 2 {
+        read_copy::<S, N>(source, disk_blocks - 1, max)
+    } else {
+        Raw {
+            block: None,
+            array: Vec::new(),
+            fault: None,
+        }
+    };
+
+    let first_fault = primary.fault.or(backup.fault);
+    let sel = match gpt::select(as_copy(&primary), as_copy(&backup), disk_blocks, N, max) {
+        Ok(sel) => sel,
+        // A source that failed is a better answer than "no GPT".
+        Err(_) if first_fault.is_some() => {
+            return Err(first_fault.unwrap_or(source::Error::Source).into());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let array = match sel.used {
+        gpt::Used::Primary | gpt::Used::PrimaryOnly => &primary.array,
+        gpt::Used::BackupOnly => &backup.array,
+    };
+    sel.header.check_no_overlap(array, max)?;
+    let mut partitions = Vec::new();
+    for entry in sel.header.entries(array, max)? {
+        let entry = entry?;
+        let range = ByteRange::from_gpt(&entry, N as u64, disk_len)?;
+        partitions.push((entry, range));
+    }
+    Ok(GptTable {
+        used: sel.used,
+        agree: sel.agree,
+        header: sel.header,
+        primary_fault: sel.primary_fault,
+        backup_fault: sel.backup_fault,
+        partitions,
+    })
+}
+
+/// Read the GPT of `source` whose logical block size is `block_size` (512 or 4096; anything else is
+/// [`ReadError::BlockSize`]).
+///
+/// Reads at most four ranges: the primary header block (LBA 1) and the backup header block (the last block) into stack
+/// arrays of exactly one block, and each copy's entry array. A header's array is read only after its
+/// `NumberOfPartitionEntries` x `SizeOfPartitionEntry` (checked arithmetic, entry size 128 x 2^n) is under
+/// `caps.max_array_bytes` and `PartitionEntryLBA` x block size plus that length lies inside `source.len()`; the only
+/// allocation is one `Vec` of exactly that checked length per copy. A copy whose header fails those checks (or whose
+/// read fails) still takes part in [`gpt::select`], which reports why it is refused, so a damaged primary does not hide a
+/// good backup. The chosen copy's array is then checked for overlap and every used entry is turned into a byte range
+/// of the disk. This function never repairs or writes anything.
+///
+/// # Errors
+/// [`ReadError::BlockSize`]; [`ReadError::Source`] when neither copy could be selected and a read failed (a source
+/// that lies about its length ends here after at most four reads); [`ReadError::Gpt`] (`NoValidGpt` when neither copy
+/// is valid, an overlap or an entry error in the chosen copy); [`ReadError::Range`].
+pub fn read_gpt<S: ByteSource + ?Sized>(
+    source: &S,
+    block_size: usize,
+    caps: GptCaps,
+) -> Result<GptTable, ReadError> {
+    match block_size {
+        512 => read_gpt_n::<S, 512>(source, caps),
+        4096 => read_gpt_n::<S, 4096>(source, caps),
+        other => Err(ReadError::BlockSize(other)),
+    }
+}
+
+/// Learn the block size with [`probe::probe_block_size`] (512 then 4096, from the first 8192 bytes, or fewer if the
+/// source is shorter), then [`read_gpt`]. A source whose first blocks hold no parsable GPT header is
+/// `ReadError::Gpt(NoValidGpt)`. The probe does not check CRCs, so a stale header still selects its size.
+///
+/// # Errors
+/// As [`read_gpt`], and [`ReadError::Source`] when the prefix cannot be read.
+pub fn read_gpt_probing<S: ByteSource + ?Sized>(
+    source: &S,
+    caps: GptCaps,
+) -> Result<(BlockSize, GptTable), ReadError> {
+    let mut prefix = [0u8; 8192];
+    let n = usize::try_from(source.len().min(8192)).unwrap_or(8192);
+    source.read_at(0, &mut prefix[..n])?;
+    let size = probe::probe_block_size(&prefix[..n]).ok_or(gpt::Error::NoValidGpt)?;
+    Ok((size, read_gpt(source, size.bytes(), caps)?))
 }

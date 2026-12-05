@@ -438,3 +438,496 @@ fn mbr_record_past_the_source_end_is_reported_by_validation() {
         Err(ReadError::Mbr(mbr::Error::PastEnd { index: 1 }))
     );
 }
+
+/// `read_gpt` and `read_gpt_probing` (`core.hostile`, `gpt.blocksize`, `gpt.backup`). Every image is hand-built from
+/// `docs/sources.md` (UEFI 2.10 Tables 5.5 and 5.6 offsets, 5.3.2 placement); the CRC is the independent bit-by-bit
+/// reference below, not the crate's table. Little-endian and the zlib CRC variant are as settled by the real-image
+/// check in `docs/sources.md`.
+mod gpt_reads {
+    use super::Counting;
+    use core::cell::Cell;
+    use diskkit::gpt::{Error as GptError, Used};
+    use diskkit::probe::BlockSize;
+    use diskkit::readers::{
+        Caps, GptCaps, ReadError, read_apm, read_gpt, read_gpt_probing, read_mbr,
+    };
+    use diskkit::source::{self, ByteSource};
+
+    const ESP: [u8; 16] = [
+        0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9,
+        0x3B,
+    ];
+
+    /// Bit-by-bit CRC-32 (reflected 0xEDB88320, init and final XOR 0xFFFFFFFF), independent of the crate's table
+    /// (the same reference as `tests/gpt.rs`).
+    fn crc_reference(data: &[u8]) -> u32 {
+        let mut c = 0xFFFF_FFFFu32;
+        for &b in data {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 != 0 {
+                    0xEDB8_8320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
+            }
+        }
+        !c
+    }
+
+    fn put(buf: &mut [u8], off: usize, bytes: &[u8]) {
+        buf[off..off + bytes.len()].copy_from_slice(bytes);
+    }
+
+    /// A used 128-byte entry from `start` to `end` inclusive.
+    fn entry(start: u64, end: u64, tag: u8) -> Vec<u8> {
+        let mut e = vec![0u8; 128];
+        put(&mut e, 0, &ESP);
+        put(&mut e, 16, &[tag; 16]);
+        put(&mut e, 32, &start.to_le_bytes());
+        put(&mut e, 40, &end.to_le_bytes());
+        e
+    }
+
+    /// Where the pieces of a [`disk`] sit, in blocks.
+    #[derive(Clone, Copy)]
+    struct Layout {
+        bs: usize,
+        total: usize,
+        count: u32,
+        first: u64,
+        last_usable: u64,
+        backup_array: u64,
+        last: u64,
+    }
+
+    fn layout(bs: usize, total: usize, count: u32) -> Layout {
+        let abl = (count as usize * 128).div_ceil(bs) as u64;
+        let last = total as u64 - 1;
+        Layout {
+            bs,
+            total,
+            count,
+            first: 2 + abl,
+            last_usable: last - abl - 1,
+            backup_array: last - abl,
+            last,
+        }
+    }
+
+    /// Write a header (own CRCs) at block `my`, with its array at `array_lba`.
+    fn header(img: &mut [u8], l: Layout, my: u64, alt: u64, array_lba: u64, array_crc: u32) {
+        let o = usize::try_from(my).unwrap() * l.bs;
+        let b = &mut img[o..o + l.bs];
+        put(b, 0, b"EFI PART");
+        put(b, 8, &0x0001_0000u32.to_le_bytes());
+        put(b, 12, &92u32.to_le_bytes());
+        put(b, 24, &my.to_le_bytes());
+        put(b, 32, &alt.to_le_bytes());
+        put(b, 40, &l.first.to_le_bytes());
+        put(b, 48, &l.last_usable.to_le_bytes());
+        put(b, 56, &[0x11; 16]);
+        put(b, 72, &array_lba.to_le_bytes());
+        put(b, 80, &l.count.to_le_bytes());
+        put(b, 84, &128u32.to_le_bytes());
+        put(b, 88, &array_crc.to_le_bytes());
+        put(b, 16, &[0; 4]);
+        let crc = crc_reference(&b[..92]);
+        put(b, 16, &crc.to_le_bytes());
+    }
+
+    /// A GPT disk: block 1 the primary header, its array at block 2, the backup array and header at the end. The
+    /// `entries` fill the array from slot 0.
+    fn disk_with(l: Layout, entries: &[Vec<u8>]) -> Vec<u8> {
+        let mut img = vec![0u8; l.total * l.bs];
+        let mut array = vec![0u8; l.count as usize * 128];
+        for (i, e) in entries.iter().enumerate() {
+            put(&mut array, i * 128, e);
+        }
+        let crc = crc_reference(&array);
+        put(&mut img, 2 * l.bs, &array);
+        put(
+            &mut img,
+            usize::try_from(l.backup_array).unwrap() * l.bs,
+            &array,
+        );
+        header(&mut img, l, 1, l.last, 2, crc);
+        header(&mut img, l, l.last, 1, l.backup_array, crc);
+        img
+    }
+
+    /// Two used entries: `first..=first+2` and `first+4..=first+6`.
+    fn disk(l: Layout) -> Vec<u8> {
+        disk_with(
+            l,
+            &[
+                entry(l.first, l.first + 2, 0x21),
+                entry(l.first + 4, l.first + 6, 0x22),
+            ],
+        )
+    }
+
+    /// 80 blocks of 512 bytes with the 16,384-byte array (128 entries), the shape Windows writes.
+    fn full_512() -> Layout {
+        layout(512, 80, 128)
+    }
+    /// 24 blocks of 4096 bytes with the same 16,384-byte array.
+    fn full_4096() -> Layout {
+        layout(4096, 24, 128)
+    }
+    /// A small disk (4 entries, 16 blocks) for sweeps.
+    fn small(bs: usize) -> Layout {
+        layout(bs, 16, 4)
+    }
+
+    fn damage_primary_header(img: &mut [u8], l: Layout) {
+        img[l.bs + 40] ^= 1; // FirstUsableLBA: the header CRC no longer matches
+    }
+    fn damage_backup_header(img: &mut [u8], l: Layout) {
+        img[usize::try_from(l.last).unwrap() * l.bs + 40] ^= 1;
+    }
+
+    fn expected_ranges(l: Layout) -> [(u64, u64); 2] {
+        let b = l.bs as u64;
+        [(l.first * b, 3 * b), (l.first * b + 4 * b, 3 * b)]
+    }
+
+    #[test]
+    fn both_copies_valid_at_512_and_4096() {
+        for l in [full_512(), full_4096()] {
+            let img = disk(l);
+            let t = read_gpt(&img[..], l.bs, GptCaps::default()).unwrap();
+            assert_eq!(t.used, Used::Primary, "bs {}", l.bs);
+            assert_eq!(t.agree, Some(true));
+            assert_eq!((t.primary_fault, t.backup_fault), (None, None));
+            assert_eq!(t.header.my_lba, 1);
+            let got: Vec<_> = t
+                .partitions
+                .iter()
+                .map(|(_, r)| (r.offset, r.len))
+                .collect();
+            assert_eq!(got, expected_ranges(l));
+            assert_eq!(
+                t.partitions[0].0.unique_guid,
+                diskkit::Guid::from_bytes([0x21; 16])
+            );
+        }
+    }
+
+    #[test]
+    fn primary_damaged_uses_the_backup() {
+        for l in [full_512(), full_4096()] {
+            // Header damage and array damage are both refused through the CRCs.
+            let mut a = disk(l);
+            damage_primary_header(&mut a, l);
+            let mut b = disk(l);
+            b[2 * l.bs + 5] ^= 0x80;
+            for img in [a, b] {
+                let t = read_gpt(&img[..], l.bs, GptCaps::default()).unwrap();
+                assert_eq!(t.used, Used::BackupOnly, "bs {}", l.bs);
+                assert_eq!(t.agree, None);
+                assert!(t.primary_fault.is_some());
+                assert_eq!(t.backup_fault, None);
+                assert_eq!(t.header.my_lba, l.last);
+                let got: Vec<_> = t
+                    .partitions
+                    .iter()
+                    .map(|(_, r)| (r.offset, r.len))
+                    .collect();
+                assert_eq!(got, expected_ranges(l));
+            }
+        }
+    }
+
+    #[test]
+    fn backup_damaged_uses_the_primary() {
+        for l in [full_512(), full_4096()] {
+            let mut img = disk(l);
+            damage_backup_header(&mut img, l);
+            let t = read_gpt(&img[..], l.bs, GptCaps::default()).unwrap();
+            assert_eq!(t.used, Used::PrimaryOnly);
+            assert!(t.backup_fault.is_some());
+            assert_eq!(t.partitions.len(), 2);
+        }
+    }
+
+    #[test]
+    fn a_primary_that_does_not_parse_still_lets_the_backup_win() {
+        let l = full_512();
+        let mut img = disk(l);
+        img[l.bs..l.bs + 8].copy_from_slice(b"NOT GPT!");
+        let t = read_gpt(&img[..], 512, GptCaps::default()).unwrap();
+        assert_eq!(t.used, Used::BackupOnly);
+        assert_eq!(t.primary_fault, Some(GptError::BadSignature));
+    }
+
+    #[test]
+    fn both_damaged_is_no_valid_gpt() {
+        for l in [full_512(), full_4096()] {
+            let mut img = disk(l);
+            damage_primary_header(&mut img, l);
+            damage_backup_header(&mut img, l);
+            assert_eq!(
+                read_gpt(&img[..], l.bs, GptCaps::default()),
+                Err(ReadError::Gpt(GptError::NoValidGpt))
+            );
+        }
+        // Nothing at all, and a disk too short to hold two blocks.
+        assert_eq!(
+            read_gpt(&[0u8; 8192][..], 512, GptCaps::default()),
+            Err(ReadError::Gpt(GptError::NoValidGpt))
+        );
+        assert!(read_gpt(&[0u8; 700][..], 512, GptCaps::default()).is_err());
+        assert!(read_gpt(&[][..], 4096, GptCaps::default()).is_err());
+    }
+
+    #[test]
+    fn other_block_sizes_are_refused() {
+        let img = disk(full_512());
+        for bs in [0usize, 1, 256, 511, 513, 1024, 2048, 4095, 8192] {
+            assert_eq!(
+                read_gpt(&img[..], bs, GptCaps::default()),
+                Err(ReadError::BlockSize(bs))
+            );
+        }
+    }
+
+    #[test]
+    fn overlapping_entries_in_the_chosen_copy_are_an_error() {
+        let l = full_512();
+        let img = disk_with(
+            l,
+            &[
+                entry(l.first, l.first + 5, 0x21),
+                entry(l.first + 5, l.first + 9, 0x22),
+            ],
+        );
+        assert_eq!(
+            read_gpt(&img[..], 512, GptCaps::default()),
+            Err(ReadError::Gpt(GptError::Overlap {
+                first: 0,
+                second: 1
+            }))
+        );
+    }
+
+    #[test]
+    fn an_entry_outside_the_usable_range_is_an_error() {
+        let l = full_512();
+        let img = disk_with(l, &[entry(l.first, l.last_usable + 1, 0x21)]);
+        assert!(matches!(
+            read_gpt(&img[..], 512, GptCaps::default()),
+            Err(ReadError::Gpt(_))
+        ));
+    }
+
+    /// A source that claims `u64::MAX` bytes, serves nothing past `real`, and counts reads.
+    struct Liar<'a> {
+        real: &'a [u8],
+        reads: Cell<u32>,
+        fail_all: bool,
+    }
+
+    impl ByteSource for Liar<'_> {
+        fn len(&self) -> u64 {
+            u64::MAX
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), source::Error> {
+            self.reads.set(self.reads.get() + 1);
+            if self.fail_all {
+                return Err(source::Error::Source);
+            }
+            self.real.read_at(offset, buf)
+        }
+    }
+
+    #[test]
+    fn a_lying_source_errors_after_a_bounded_number_of_reads() {
+        let l = full_512();
+        let img = disk(l);
+        for bs in [512, 4096] {
+            for fail_all in [true, false] {
+                let src = Liar {
+                    real: &img,
+                    reads: Cell::new(0),
+                    fail_all,
+                };
+                let got = read_gpt(&src, bs, GptCaps::default());
+                assert!(matches!(got, Err(ReadError::Source(_))), "{got:?}");
+                // Two headers and at most two arrays, however large the claimed length.
+                assert!(src.reads.get() <= 4, "{} reads", src.reads.get());
+            }
+        }
+        // The probing reader fails on the prefix read.
+        let src = Liar {
+            real: &img,
+            reads: Cell::new(0),
+            fail_all: true,
+        };
+        assert!(matches!(
+            read_gpt_probing(&src, GptCaps::default()),
+            Err(ReadError::Source(_))
+        ));
+        assert_eq!(src.reads.get(), 1);
+        // The same lie through the other readers is also bounded.
+        assert!(read_mbr(&src, Caps::default()).is_err());
+        assert!(read_apm(&src, Caps::default()).is_err());
+    }
+
+    /// Both headers rewritten (with valid CRCs) to claim `count` entries of `size` bytes.
+    fn claiming(l: Layout, count: u32, size: u32) -> Vec<u8> {
+        let mut img = disk(l);
+        for at in [1, l.last] {
+            let o = usize::try_from(at).unwrap() * l.bs;
+            put(&mut img, o + 80, &count.to_le_bytes());
+            put(&mut img, o + 84, &size.to_le_bytes());
+            put(&mut img, o + 16, &[0; 4]);
+            let crc = crc_reference(&img[o..o + 92]);
+            put(&mut img, o + 16, &crc.to_le_bytes());
+        }
+        img
+    }
+
+    #[test]
+    fn an_enormous_entry_count_is_rejected_before_the_array_read() {
+        let l = full_512();
+        for (count, size) in [
+            (u32::MAX, 128),
+            (u32::MAX, 1 << 30),
+            (1 << 31, 4096),
+            (0x0200_0000, 128),
+            (1, 3),
+        ] {
+            let img = claiming(l, count, size);
+            let src = Counting::new(&img);
+            let got = read_gpt(&src, 512, GptCaps::default());
+            assert_eq!(
+                got,
+                Err(ReadError::Gpt(GptError::NoValidGpt)),
+                "{count} {size}"
+            );
+            // Only the two header blocks were read.
+            assert_eq!(src.reads.get(), 2, "{count} {size}");
+        }
+    }
+
+    #[test]
+    fn the_cap_is_checked_before_the_array_read() {
+        let l = full_512();
+        let img = disk(l);
+        // 16,384 bytes of array, inside the source, over a 16,383-byte cap: refused with no array read.
+        let src = Counting::new(&img);
+        let caps = GptCaps {
+            max_array_bytes: 16_383,
+        };
+        assert_eq!(
+            read_gpt(&src, 512, caps),
+            Err(ReadError::Gpt(GptError::NoValidGpt))
+        );
+        assert_eq!(src.reads.get(), 2);
+        // At exactly the cap it is read (two headers, two arrays).
+        let src = Counting::new(&img);
+        let caps = GptCaps {
+            max_array_bytes: 16_384,
+        };
+        assert!(read_gpt(&src, 512, caps).is_ok());
+        assert_eq!(src.reads.get(), 4);
+        assert_eq!(GptCaps::default().max_array_bytes, 1 << 20);
+    }
+
+    #[test]
+    fn an_array_that_runs_past_the_source_is_not_read() {
+        // 1000 entries (128,000 bytes) is under the default cap but longer than the 40,960-byte source.
+        let l = full_512();
+        let img = claiming(l, 1000, 128);
+        let src = Counting::new(&img);
+        assert_eq!(
+            read_gpt(&src, 512, GptCaps::default()),
+            Err(ReadError::Gpt(GptError::NoValidGpt))
+        );
+        assert_eq!(src.reads.get(), 2);
+    }
+
+    #[test]
+    fn truncation_at_every_length_never_panics() {
+        for bs in [512usize, 4096] {
+            let l = small(bs);
+            let img = disk(l);
+            let full = read_gpt(&img[..], bs, GptCaps::default()).unwrap();
+            assert_eq!(full.partitions.len(), 2);
+            for len in 0..img.len() {
+                // The primary's AlternateLBA names the last block of the full disk, and the backup is gone.
+                let got = read_gpt(&img[..len], bs, GptCaps::default());
+                assert!(got.is_err(), "bs {bs} len {len}: {got:?}");
+            }
+            // The same truncations through the probing reader.
+            for len in (0..img.len()).step_by(61) {
+                assert!(read_gpt_probing(&img[..len], GptCaps::default()).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn bit_flips_in_header_and_array_never_panic_and_never_slip_through() {
+        for bs in [512usize, 4096] {
+            let l = small(bs);
+            let img = disk(l);
+            let base = read_gpt(&img[..], bs, GptCaps::default()).unwrap();
+            let want: Vec<_> = base.partitions.iter().map(|(_, r)| *r).collect();
+            let cases = [
+                (bs, 0..92, Used::BackupOnly),
+                (2 * bs, 0..256, Used::BackupOnly),
+                (
+                    usize::try_from(l.last).unwrap() * bs,
+                    0..92,
+                    Used::PrimaryOnly,
+                ),
+                (
+                    usize::try_from(l.backup_array).unwrap() * bs,
+                    0..256,
+                    Used::PrimaryOnly,
+                ),
+            ];
+            for (base_off, bytes, used) in cases {
+                for i in bytes {
+                    for bit in 0..8 {
+                        let mut c = img.clone();
+                        c[base_off + i] ^= 1 << bit;
+                        let t = read_gpt(&c[..], bs, GptCaps::default()).unwrap_or_else(|e| {
+                            panic!("bs {bs} off {base_off} byte {i} bit {bit}: {e}")
+                        });
+                        // Every byte there is under a CRC, so the damaged copy is refused and the other one used.
+                        assert_eq!(t.used, used, "bs {bs} off {base_off} byte {i} bit {bit}");
+                        let got: Vec<_> = t.partitions.iter().map(|(_, r)| *r).collect();
+                        assert_eq!(got, want);
+                        assert!(got.iter().all(|r| r.offset + r.len <= img.len() as u64));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn probing_picks_512_then_4096() {
+        for l in [full_512(), full_4096()] {
+            let img = disk(l);
+            let (size, t) = read_gpt_probing(&img[..], GptCaps::default()).unwrap();
+            assert_eq!(size.bytes(), l.bs);
+            assert_eq!(t.partitions.len(), 2);
+        }
+        assert_eq!(
+            read_gpt_probing(&disk(full_512())[..], GptCaps::default())
+                .unwrap()
+                .0,
+            BlockSize::B512
+        );
+        // No header at LBA 1 at either size.
+        assert_eq!(
+            read_gpt_probing(&vec![0u8; 20000][..], GptCaps::default()),
+            Err(ReadError::Gpt(GptError::NoValidGpt))
+        );
+        // A source shorter than the 8192-byte prefix is fine.
+        assert!(read_gpt_probing(&[0u8; 100][..], GptCaps::default()).is_err());
+        assert!(read_gpt_probing(&[][..], GptCaps::default()).is_err());
+    }
+}

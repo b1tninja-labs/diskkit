@@ -5,8 +5,6 @@ edition = "2024"
 rust-version = "1.85"
 description = "Partition table of the virtual disk inside one VHDX file: diskkit-cli's inspection over a vhdkit image."
 license = "Apache-2.0"
-# Same rule as the library: publishing is the owner's decision.
-publish = false
 
 [[bin]]
 name = "diskkit-vhdx"

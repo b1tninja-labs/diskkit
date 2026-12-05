@@ -7,9 +7,10 @@ matrix, `docs/sources.md` the specification spine and what is unverified. This f
 `D:\code\AGENTS.md` for work in this project. Read `docs/layout.md` before adding modules. It is not registered in
 `PORTFOLIO.md` or `projecthub`; the coordinator does that.
 
-**State (2026-12-04): M0 is done.** `Guid`, GPT attributes, and byte-slice parsers for GPT header and entries, MBR and APM
-exist (rows built but `[open]` while byte order is unverified). `ByteSource`, `Slice` and everything that reads through
-them wait for `PLAN.md` owner decision 1, where `ByteSource` lives.
+**State (2026-12-04): M0 is done and most of M1 and M2 is built.** `ByteSource` and `Slice` live in `src/source.rs`
+(`PLAN.md` decision 1 settled by default, reversible). Built: `Guid`, GPT attributes, header, entries and overlap; MBR
+with extended partitions; APM Driver Descriptor Record, entries and map; the probe; partition byte ranges. GPT and APM
+rows stay `[open]` because their byte order is unverified; `gpt.crc` and everything that needs it wait for a source.
 
 ## Commands
 
@@ -28,8 +29,7 @@ registered the project. `cargo test` reports the `#[ignore]` stubs as ignored; t
 1. **No layout, field value or section number from memory.** None of the three specifications is in the corpus
    (`D:\reference`): the UEFI 2.10 GPT chapter and Apple's Inside Macintosh: Devices were read from the publishers' web
    pages (`docs/sources.md`). Cite the section in `docs/sources.md` in the same change as the row that uses it. A fact
-   listed there as unverified (MBR LBA byte order, GPT header byte order, the CRC-32 variant, APM byte order and
-   signature value, the MBR BootCode size) blocks the row that needs it until a source states it. `D:\code\partwire`
+   listed there as unverified (GPT header byte order, the CRC-32 variant, APM byte order and block unit) blocks the row that needs it until a source states it. `D:\code\partwire`
    (the Python GPT reader) is a pointer, never the authority.
 2. **Sans-I/O and read-only.** The caller supplies bytes through `ByteSource`; the crate never opens a file, repairs a
    table or writes a sector. `FileSource` is a later, feature-gated adapter (owner decision 3).

@@ -9,8 +9,9 @@ matrix, `docs/sources.md` the specification spine and what is unverified. This f
 
 **State (2026-12-04): M0 is done and most of M1 and M2 is built.** `ByteSource` and `Slice` live in `src/source.rs`
 (`PLAN.md` decision 1 settled by default, reversible). Built: `Guid`, GPT attributes, header, entries and overlap; MBR
-with extended partitions; APM Driver Descriptor Record, entries and map; the probe; partition byte ranges. GPT and APM
-rows stay `[open]` because their byte order is unverified; `gpt.crc` and everything that needs it wait for a source.
+with extended partitions; APM Driver Descriptor Record, entries and map; the probe; partition byte ranges. GPT byte order and the CRC-32 variant are
+settled by a real Windows-written disk (`docs/sources.md`, Real-image check; test gated on `DISKKIT_REAL_GPT_DIR`). APM
+rows stay `[open]` because their byte order is unverified.
 
 ## Commands
 
@@ -29,7 +30,7 @@ registered the project. `cargo test` reports the `#[ignore]` stubs as ignored; t
 1. **No layout, field value or section number from memory.** None of the three specifications is in the corpus
    (`D:\reference`): the UEFI 2.10 GPT chapter and Apple's Inside Macintosh: Devices were read from the publishers' web
    pages (`docs/sources.md`). Cite the section in `docs/sources.md` in the same change as the row that uses it. A fact
-   listed there as unverified (GPT header byte order, the CRC-32 variant, APM byte order and block unit) blocks the row that needs it until a source states it. `D:\code\partwire`
+   listed there as unverified (APM byte order and block unit; 4096-byte GPT sectors) blocks the row that needs it until a source states it. `D:\code\partwire`
    (the Python GPT reader) is a pointer, never the authority.
 2. **Sans-I/O and read-only.** The caller supplies bytes through `ByteSource`; the crate never opens a file, repairs a
    table or writes a sector. `FileSource` is a later, feature-gated adapter (owner decision 3).

@@ -234,3 +234,34 @@ and was not read.
   512-byte logical blocks" regardless of the device (TN1189, Disk Driver Basics), and the Glossary says each physical block
   is 512 bytes; the partition map fields are described only as "blocks". The explicit "Non-512 Byte Block Devices" section
   (TN1189 offsets 39,923 to 139,923) was not read verbatim. The crate keeps its 512-only rule.
+
+## Real-image check (2026-12-05)
+
+One real Windows-written GPT was read: the Windows Server 2025 Datacenter evaluation disk (build 26100.1742, dynamic VHDX,
+64 GiB virtual, 512-byte logical sectors, no parent), opened read-only through `vhdkit` with positioned reads by a scratch
+tool outside this repository. Only the first 34 and last 33 sectors of the virtual disk were dumped (outside the
+repository); no byte of the image is stored here. The test is `tests/real_image.rs`, gated on `DISKKIT_REAL_GPT_DIR`
+(skipped when unset, so CI does not run it). `diskkit` takes no dependency on `vhdkit`, because a path dependency would
+break a clone that does not sit next to it.
+
+What the real bytes settle:
+
+- **GPT integer byte order is little-endian.** The primary header at LBA 1 has `Revision` 0x00010000, `HeaderSize` 92,
+  `MyLBA` 1, `AlternateLBA` the last block, `SizeOfPartitionEntry` 128 and `NumberOfPartitionEntries` 128 when read
+  little-endian, and every field is consistent with the others (usable range, entry array position). Replacing the
+  u32 or u64 readers with big-endian makes the real-image test fail.
+- **The CRC-32 variant is the reflected zlib/IEEE one** (polynomial 0xEDB88320 reflected, initial value and final XOR
+  0xFFFFFFFF). It reproduces the primary header CRC, the backup header CRC and the entry-array CRC (both headers carry
+  the same array CRC), and a bit-by-bit loop written separately from the crate's table gives the same value. UEFI itself
+  names no variant (Second pass), so this is an observation on one Windows-written disk, not a specification text.
+- **GUIDs are stored mixed-endian**: the ESP type GUID's bytes `28 73 2A C1 1F F8 D2 11 BA 4B 00 A0 C9 3E C9 3B` equal the
+  field encoding of C12A7328-F81F-11D2-BA4B-00A0C93EC93B (UEFI 2.10 Table 5.7, and Microsoft's `PARTITION_SYSTEM_GUID`). The
+  MSR (E3C9E316-0B5C-4DB8-817D-F92DF00215AE) and basic data (EBD0A0A2-B9E5-4433-87C0-68B6B72699C7) types are present with
+  bytes equal to the field encoding of the values on Microsoft Learn (`PARTITION_INFORMATION_GPT` and the Windows and GPT
+  FAQ, both read verbatim 2026-12-05).
+- **The backup header** is in the last block with `MyLBA` and `AlternateLBA` swapped, its own header CRC, the same array
+  CRC, the same disk GUID, and its entry array in the 32 blocks before it, byte-identical to the primary's.
+- **The protective MBR** has one 0xEE record starting at LBA 1 (`01 00 00 00` little-endian) and the 0x55 0xAA signature.
+
+What it does not settle: 4096-byte logical sectors (the probe's 4096 case), the MBR (`mbr.*`) or APM byte order, hybrid MBRs,
+a GPT with entries beyond the first three, and the unused-entry and attribute-bit cases beyond the values present.

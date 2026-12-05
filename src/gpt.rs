@@ -34,6 +34,13 @@ pub enum Error {
     ArrayTruncated,
     /// A used entry has `EndingLBA` before `StartingLBA`, or lies outside `FirstUsable`..=`LastUsable`.
     EntryOutOfRange,
+    /// Two used entries share at least one block (UEFI 2.10 5.3.1: partitions may not overlap).
+    Overlap {
+        /// Array index of the earlier entry (counting unused slots; the first slot is 0).
+        first: usize,
+        /// Array index of the later entry.
+        second: usize,
+    },
 }
 
 impl fmt::Display for Error {
@@ -56,6 +63,9 @@ impl fmt::Display for Error {
             Self::ArrayTruncated => f.write_str("partition entry array is longer than the slice"),
             Self::EntryOutOfRange => {
                 f.write_str("partition entry LBAs are inconsistent or outside the usable range")
+            }
+            Self::Overlap { first, second } => {
+                write!(f, "partition entries {first} and {second} overlap")
             }
         }
     }
@@ -202,6 +212,44 @@ impl Header {
             first: self.first_usable_lba,
             last: self.last_usable_lba,
         })
+    }
+}
+
+impl Header {
+    /// Checks that no two used entries of `array` overlap. Ranges are `StartingLBA..=EndingLBA` inclusive, so ranges
+    /// with `end + 1 == start` are adjacent, not overlapping; identical ranges, containment and a shared single block
+    /// all overlap. Unused entries (all-zero type GUID) are skipped.
+    ///
+    /// Cost: O(n^2) entry reads for `n` slots, nothing allocated; `n` is bounded by `max_bytes / SizeOfPartitionEntry`
+    /// because the array range is checked as in [`Header::entries`] before the scan starts. The first error met in
+    /// scan order wins, whether an entry error or an overlap.
+    ///
+    /// # Errors
+    /// The errors of [`Header::entries`]; any error the entry parser reports ([`Error::EntryOutOfRange`]); and
+    /// [`Error::Overlap`] naming the array indices of the first overlapping pair found.
+    pub fn check_no_overlap(&self, array: &[u8], max_bytes: usize) -> Result<(), Error> {
+        let entries = self.entries(array, max_bytes)?;
+        let (bytes, size) = (entries.bytes, entries.size);
+        let slot = |i: usize| -> Result<Option<Entry>, Error> {
+            let start = i.checked_mul(size).ok_or(Error::ArrayTruncated)?;
+            let end = start.checked_add(size).ok_or(Error::ArrayTruncated)?;
+            let raw = bytes.get(start..end).ok_or(Error::ArrayTruncated)?;
+            Entry::parse(raw, entries.first, entries.last)
+        };
+        let count = bytes.len() / size;
+        for i in 0..count {
+            let Some(a) = slot(i)? else { continue };
+            for j in (i + 1)..count {
+                let Some(b) = slot(j)? else { continue };
+                if a.starting_lba <= b.ending_lba && b.starting_lba <= a.ending_lba {
+                    return Err(Error::Overlap {
+                        first: i,
+                        second: j,
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 }
 

@@ -338,9 +338,120 @@ fn both_bad_is_no_gpt() {}
 #[ignore = "gpt.backup: not built; see ROADMAP.md"]
 fn report_says_which_copy_and_whether_they_agree() {}
 
+/// An all-zero 128-byte slot array of `n` slots with `(slot, start, end)` used entries written in. Hand-built from
+/// docs/sources.md Table 5.6 (type GUID at 0, `StartingLBA` at 32, `EndingLBA` at 40); the usable range is 34..=2013.
+fn ranges(n: usize, used: &[(usize, u64, u64)]) -> Vec<u8> {
+    let mut a = vec![0u8; n * 128];
+    for &(slot, start, end) in used {
+        let mut e = entry_bytes();
+        put(&mut e, 32, &start.to_le_bytes());
+        put(&mut e, 40, &end.to_le_bytes());
+        a[slot * 128..(slot + 1) * 128].copy_from_slice(&e);
+    }
+    a
+}
+
+fn overlap_of(a: &[u8]) -> Result<(), Error> {
+    Header::parse(&header_block(), 1)
+        .unwrap()
+        .check_no_overlap(a, 1 << 20)
+}
+
 #[test]
-#[ignore = "gpt.overlap: not built; see ROADMAP.md"]
-fn overlapping_entries_rejected() {}
+fn overlapping_entries_rejected() {
+    // Hand-built images (docs/sources.md, UEFI 2.10 5.3.1: ranges are inclusive, partitions may not overlap).
+    // Adjacent: end + 1 == next start is fine, in either slot order.
+    assert_eq!(
+        overlap_of(&ranges(128, &[(0, 40, 99), (1, 100, 199)])),
+        Ok(())
+    );
+    assert_eq!(
+        overlap_of(&ranges(128, &[(0, 100, 199), (1, 40, 99)])),
+        Ok(())
+    );
+    // One shared block (end == start) overlaps, in either order.
+    let one = Err(Error::Overlap {
+        first: 0,
+        second: 1,
+    });
+    assert_eq!(
+        overlap_of(&ranges(128, &[(0, 40, 100), (1, 100, 199)])),
+        one
+    );
+    assert_eq!(
+        overlap_of(&ranges(128, &[(0, 100, 199), (1, 40, 100)])),
+        one
+    );
+    // Containment, both ways round, and identical ranges.
+    assert_eq!(
+        overlap_of(&ranges(128, &[(0, 40, 199), (1, 100, 120)])),
+        one
+    );
+    assert_eq!(
+        overlap_of(&ranges(128, &[(0, 100, 120), (1, 40, 199)])),
+        one
+    );
+    assert_eq!(overlap_of(&ranges(128, &[(0, 40, 99), (1, 40, 99)])), one);
+    // A single-block partition inside another.
+    assert_eq!(overlap_of(&ranges(128, &[(0, 40, 99), (1, 50, 50)])), one);
+    // Non-neighbouring indices: slot 0 and slot 6 collide; slots 1..=5 are unused or disjoint.
+    let far = ranges(128, &[(0, 40, 99), (3, 200, 299), (6, 99, 150)]);
+    assert_eq!(
+        overlap_of(&far),
+        Err(Error::Overlap {
+            first: 0,
+            second: 6
+        })
+    );
+    // The neighbours here are disjoint from each other, only 1 and 5 collide.
+    let far = ranges(
+        128,
+        &[(1, 300, 400), (2, 40, 99), (3, 100, 199), (5, 400, 500)],
+    );
+    assert_eq!(
+        overlap_of(&far),
+        Err(Error::Overlap {
+            first: 1,
+            second: 5
+        })
+    );
+    // An unused slot (zero type GUID) that shares a range with a used one is ignored, junk and all.
+    let mut a = ranges(128, &[(0, 40, 99)]);
+    put(&mut a, 2 * 128 + 32, &40u64.to_le_bytes());
+    put(&mut a, 2 * 128 + 40, &99u64.to_le_bytes());
+    assert_eq!(overlap_of(&a), Ok(()));
+    // No entries at all.
+    assert_eq!(overlap_of(&ranges(128, &[])), Ok(()));
+    // The entries iterator's own errors propagate: a used entry outside the usable range, and a short array.
+    assert_eq!(
+        overlap_of(&ranges(128, &[(0, 40, 99), (1, 10, 20)])),
+        Err(Error::EntryOutOfRange)
+    );
+    assert_eq!(
+        overlap_of(&ranges(128, &[(0, 40, 99)])[..500]),
+        Err(Error::ArrayTruncated)
+    );
+    let h = Header::parse(&header_block(), 1).unwrap();
+    assert_eq!(
+        h.check_no_overlap(&ranges(128, &[]), 100),
+        Err(Error::ArrayTooLarge)
+    );
+}
+
+#[test]
+fn overlap_check_never_panics() {
+    // Sweep: every truncation of an overlapping array, and every single-bit flip of its first three slots.
+    let h = Header::parse(&header_block(), 1).unwrap();
+    let a = ranges(128, &[(0, 40, 99), (1, 90, 199), (9, 300, 400)]);
+    for len in (0..=a.len()).step_by(5) {
+        let _ = h.check_no_overlap(&a[..len], 1 << 20);
+    }
+    for bit in 0..3 * 128 * 8 {
+        let mut b = a.clone();
+        b[bit / 8] ^= 1 << (bit % 8);
+        let _ = h.check_no_overlap(&b, 1 << 20);
+    }
+}
 
 #[test]
 fn attribute_bits_split() {

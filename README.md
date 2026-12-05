@@ -1,19 +1,52 @@
 # diskkit
 
-Sans-I/O disk layer: the byte-source trait, partition maps (MBR, GPT, APM) and partition slices, shared by the image and file-system readers
+Sans-I/O disk layer for Rust: a byte-source trait, partition-table readers (MBR with extended partitions, GPT, Apple
+Partition Map), a probe, and a partition as a byte range of the disk. The crate does no I/O and contains no `unsafe`: you
+hand it bytes through the `ByteSource` trait and it hands back byte ranges. It sits between a container reader such as
+`vhdkit` and a file-system reader.
 
-Status: scaffold. Nothing here is implemented beyond `name()`.
+Status: pre-release (`0.1.0`, `publish = false`). Read-only. The GPT reader is checked against a real Windows-written
+disk; the MBR reader rests on util-linux code and secondary descriptions; the Apple Partition Map reader rests on
+Apple's archived documentation with an unverified byte order. `ROADMAP.md` lists every row and its state, and
+`docs/sources.md` says which facts are read, derived or unverified.
 
 ## Use
 
-    cargo add diskkit    # after the first publish; the name is not yet reserved
-    cargo run
+Read the partitions of a disk through any `ByteSource` (a byte slice implements it):
+
+```rust
+use diskkit::readers::{Caps, read_mbr};
+
+// An eight-block disk with a protective-free MBR: one Linux (0x83) record at block 2, four blocks long.
+let mut disk = vec![0u8; 8 * 512];
+disk[446 + 4] = 0x83; // OSType
+disk[446 + 8..446 + 12].copy_from_slice(&2u32.to_le_bytes()); // StartingLBA
+disk[446 + 12..446 + 16].copy_from_slice(&4u32.to_le_bytes()); // SizeInLBA
+disk[510] = 0x55;
+disk[511] = 0xAA;
+
+let table = read_mbr(&disk[..], Caps::default()).unwrap();
+assert_eq!(table.primaries.len(), 1);
+let range = table.primaries[0].range;
+assert_eq!((range.offset, range.len), (2 * 512, 4 * 512));
+```
+
+A GPT is read the same way with `diskkit::readers::read_gpt` (or `read_gpt_probing` to find the block size), an Apple
+Partition Map with `read_apm`. `diskkit::probe::probe_kind` says which of the three a disk starts with, and
+`diskkit::Slice` windows a partition of a `ByteSource` so a file-system reader sees only its own bytes. Every count and
+length read from an image is checked against a cap and the source length before anything is read or allocated; the caps
+are in `Caps` and `GptCaps`.
+
+A command-line front end lives in `diskkit-cli/` (a separate crate, so this one keeps no I/O): see `docs/cli.md`.
 
 ## Develop
 
-    cargo fmt --check
-    cargo clippy --all-targets -- -D warnings
-    cargo test
-    cargo doc --no-deps
+```text
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo doc --no-deps
+```
 
-Minimum supported Rust version: 1.85 (see `docs/msrv.md`). Contributing: `CONTRIBUTING.md`.
+Tests that need a real disk are gated on `DISKKIT_REAL_GPT_DIR` and skip when it is unset. Minimum supported Rust
+version: 1.85 (see `docs/msrv.md`). Contributing: `CONTRIBUTING.md`. Release notes: `CHANGELOG.md`.

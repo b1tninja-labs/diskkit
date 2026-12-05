@@ -1,4 +1,4 @@
-//! Sans-I/O disk layer: the byte-source trait, partition maps (MBR, GPT, APM) and partition slices, shared by the image and file-system readers
+#![doc = include_str!("../README.md")]
 
 pub mod apm;
 pub mod crc;

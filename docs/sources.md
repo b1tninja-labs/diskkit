@@ -1,0 +1,189 @@
+# diskkit sources: the specification spine
+
+Written 2026-12-04 (M0). **Read** means the text of the page was read for this project and the layout fact below comes
+from it; **not found in corpus** means a search of `D:\reference` found nothing; **unverified** means a fact is used but
+no source states it. No layout, number or section is taken from memory, and `D:\code\partwire` (the Python GPT reader)
+is a pointer only, never the authority.
+
+## How the corpus was searched
+
+- `primarysource` (`rfc_search`, `iso_search`) and `openspecs` (`openspecs_search`) were queried for "GUID Partition
+  Table", "EFI PART", "master boot record partition table", "protective MBR", "PARTITION_STYLE_GPT" and "Apple
+  Partition Map".
+- The full-text indexes under `D:\reference` (`msos/index.sqlite`, `openspecs/sections.sqlite`, `iec/index.sqlite`,
+  `chm/index.sqlite`) were queried (opened `mode=ro`) for `"partition table"`, `"EFI PART"`, `"Apple Partition"`,
+  `"partition entry"`, `"protective MBR"`. File names under `D:\reference` were searched for `uefi`, `gpt`, `efi`,
+  `mbr`, `apple`, `partition`, and the `msos`, `ecma`, `iso`, `iec` directory listings were read.
+- **Result: the UEFI specification, a standalone MBR specification and the Apple Partition Map documentation are not in
+  the corpus.** The only hits are indirect and none gives a layout (see "Corpus hits that are not layouts").
+- Because of that, the three layouts below were read from the publishers' own web pages on 2026-12-04, fetched by
+  subagents that returned the page text and URLs (a page read, no file downloaded or stored). Each is marked
+  **read (web)**. The main session did not re-fetch them, and where a fact is a subagent's derivation rather than the
+  page's text it says **derived**. Importing these documents into the corpus (`primarysource`) is the owner's call and
+  would replace the web reading.
+
+## Documents
+
+| Document | Used for | State |
+|---|---|---|
+| UEFI Specification 2.10, chapter 5 "GUID Partition Table (GPT) Disk Layout", sections 5.1 to 5.3.3, `https://uefi.org/specs/UEFI/2.10/05_GUID_Partition_Table_Format.html` | MBR, protective MBR, GPT header, entry array, backup | **Read (web)** as page text. The figures (5.1 to 5.4) are images and were **not read**. Not in the corpus |
+| UEFI Specification 2.10, Appendix A "GUID and Time Formats", `https://uefi.org/specs/UEFI/2.10/Apx_A_GUID_and_Time_Formats.html` | GUID on-disk byte order | **Read (web)**: Tables A.1 and A.2 |
+| Apple, Inside Macintosh: Devices, "The Structure of Block Devices" (Devices-121) and "Partition Map Entry Record" (Devices-126), `https://developer.apple.com/library/archive/documentation/mac/Devices/` (dated 3 JUL 1996, marked legacy) | Driver Descriptor Record, partition map entry, type strings | **Read (web)**, verbatim page text. Types only, no offsets and no byte order. Not in the corpus |
+| Apple Technical Note TN1189 "The Monster Disk Driver Technical Note", `https://developer.apple.com/library/archive/technotes/tn/tn1189.html` (updated 22 Nov 1999) | 512-byte logical blocks, `pmPartStatus` flags, extra type strings, driver types | **Partly read**: about 79,846 of 227,039 characters verbatim; the rest was a model summary and is **not used** |
+| [MS-DTYP] 2.3.4.2 GUID packet representation | Little-endian first three fields | Read for vhdkit (`D:\code\vhdkit\docs\sources.md` R7); **not re-read here**. Agrees with UEFI Appendix A |
+| CRC-32 variant used by GPT | `gpt.header.crc`, `gpt.entries.crc` | **Unverified**, see "CRC" below |
+| ISO/IEC 9293, FAT, NTFS, WIM | not this milestone | NTFS and WIM are M0 items of `PLAN.md` for `ntfskit`/`wimkit`; **not read here** (outside this task) |
+
+## Corpus hits that are not layouts
+
+- `[MS-CMRP]` glossary, "disk signature": for an MBR disk a 4-byte value "stored at the end of the MBR, which is located
+  in sector 0"; for a GPT disk a GUID "stored in the GPT disk header". Read. "At the end" is loose: UEFI places it at
+  offset 440.
+- `[MS-FSCC]` 2.8.3 and 2.8.4: `IOCTL_VOLUME_GET_GPT_ATTRIBUTES` returns volume GPT attributes (32 bits). Read the
+  summary only. It is a Windows API, not the on-disk layout.
+- RFC 6688 section 3: a GPT type GUID `e5b72a69-23e5-4b4d-b176-16532674fc34` for pNFS block storage, and "Many current
+  operating system versions support the GPT". Read. Registers a type GUID; says nothing about layout.
+- RFC 4578 2.3 cites Appendix A of the EFI specification for the GUID definition. Read the snippet only.
+
+## MBR (UEFI 2.10, 5.2.1, 5.2.2, 5.2.3) read (web)
+
+Legacy MBR, Table 5.1, in logical block 0:
+
+| Offset | Size | Field | Note |
+|---|---|---|---|
+| 0 | 424 | BootCode | x86 code, not executed by UEFI |
+| 440 | 4 | UniqueMBRDiskSignature | written by the OS |
+| 444 | 2 | Unknown | firmware must not use |
+| 446 | 64 | PartitionRecord[4] | four 16-byte records |
+| 510 | 2 | Signature | must be 0xAA55, so byte 510 is 0x55 and byte 511 is 0xAA (the report's reading of the 16-bit constant; **derived**) |
+| 512 | block size - 512 | Reserved | zero if present |
+
+**Conflict in the reading:** the subagent reported BootCode as 424 bytes at offset 0 in Table 5.1 and as 440 bytes in
+Table 5.3, while both tables put the disk signature at 440. 424 + 16 does not reach 440 without a field the report did
+not list. Treat the BootCode size as **unverified**, and take the offsets from the rows that agree: disk signature 440,
+unknown 444, records 446, signature 510. Re-read the page before M2.
+
+Partition record, Table 5.2, 16 bytes: BootIndicator offset 0 (1; 0x80 bootable, ignored by firmware); StartingCHS 1
+(3; ignored); OSType 4 (1; 0xEF is the UEFI System Partition, 0xEE is GPT Protective); EndingCHS 5 (3; ignored);
+StartingLBA 8 (4); SizeInLBA 12 (4).
+
+**Unverified: the byte order of StartingLBA and SizeInLBA.** The page's C struct declares them as `UINT8[4]` and states
+no endianness. No other source in this project states it.
+
+Validity (5.2.1): signature 0xAA55; records with OSType 0 or SizeInLBA 0 may be ignored; otherwise each partition lies
+within the disk and no two overlap.
+
+Protective MBR (5.2.3), Tables 5.3 and 5.4, required in LBA 0 when the disk uses GPT: boot code unused; disk signature
+zero (offset 440); unknown zero; one protective record and three zero records; signature 0xAA55; reserved zero. The
+protective record: BootIndicator 0x00; StartingCHS 0x000200; OSType 0xEE; EndingCHS the last block's CHS or 0xFFFFFF if
+not representable; StartingLBA 0x00000001; SizeInLBA disk size minus one, or 0xFFFFFFFF if too large.
+
+**Not found:** a standalone MBR specification (the MBR is described here only as UEFI frames it: CHS decoding, the
+extended partition type, and the OS type table other than 0xEE and 0xEF are not stated). Extended and logical partitions
+are therefore out of scope until a source is read.
+
+## GPT (UEFI 2.10, 5.3.1 to 5.3.3) read (web)
+
+Primary header at LBA 1, backup at the last LBA of the device; `MyLBA` and `AlternateLBA` are swapped between them. The
+primary entry array lies between the primary header and `FirstUsableLBA`; the backup array between `LastUsableLBA` and
+the backup header. The header may grow but may not span more than one logical block.
+
+GPT header, Table 5.5:
+
+| Offset | Size | Field | Note |
+|---|---|---|---|
+| 0 | 8 | Signature | "EFI PART", written on the page as the 64-bit constant 0x5452415020494645; the byte string in order is **derived** from reading it little-endian |
+| 8 | 4 | Revision | 0x00010000 |
+| 12 | 4 | HeaderSize | at least 92, at most the logical block size |
+| 16 | 4 | HeaderCRC32 | CRC32 over HeaderSize bytes with this field as zero |
+| 20 | 4 | Reserved | zero |
+| 24 | 8 | MyLBA | |
+| 32 | 8 | AlternateLBA | |
+| 40 | 8 | FirstUsableLBA | |
+| 48 | 8 | LastUsableLBA | inclusive |
+| 56 | 16 | DiskGUID | |
+| 72 | 8 | PartitionEntryLBA | |
+| 80 | 4 | NumberOfPartitionEntries | |
+| 84 | 4 | SizeOfPartitionEntry | 128 x 2^n, n >= 0 (earlier versions allowed any multiple of 8) |
+| 88 | 4 | PartitionEntryArrayCRC32 | CRC32 over NumberOfPartitionEntries x SizeOfPartitionEntry bytes from PartitionEntryLBA; slack in the last block excluded |
+| 92 | block size - 92 | Reserved | zero |
+
+Integer byte order of the header fields: the page lists sizes only; **little-endian is not stated on the pages read and
+is unverified** (the partwire fixture decodes consistently as little-endian, which is a measurement of one image, not a
+source). A minimum of 16,384 bytes is reserved for the entry array (so 128 entries of 128 bytes). Minimum
+`FirstUsableLBA`: 34 for 512-byte blocks (1 MBR, 1 header, 32 array), 6 for 4096-byte blocks.
+
+GPT partition entry, Table 5.6 (size `SizeOfPartitionEntry`, at least 128): PartitionTypeGUID 0 (16; all zero means
+unused); UniquePartitionGUID 16 (16); StartingLBA 32 (8); EndingLBA 40 (8; inclusive); Attributes 48 (8); PartitionName
+56 (72; CHAR16[36], null-terminated; the page does not say UTF-16 explicitly, **unverified**); Reserved from 128 (zero).
+An entry whose fields are all zero is unused. Partitions may not overlap. Attribute bits, Table 5.8: bit 0 Required
+Partition, bit 1 No Block IO Protocol, bit 2 Legacy BIOS Bootable, bits 3 to 47 undefined (zero), bits 48 to 63
+reserved for the type GUID's owner. Table 5.7 GUIDs: EFI System Partition `C12A7328-F81F-11D2-BA4B-00A0C93EC93B`;
+partition containing a legacy MBR `024DEE41-33E7-11D3-9D69-0008C781F39F`.
+
+Validation (5.3.2): a GPT header is valid when the signature, header CRC, `MyLBA` (it names the block holding the
+header) and entry array CRC all pass; for the primary also `AlternateLBA`. A bad primary with a good backup is
+restorable only with the user's confirmation or platform policy; a bad backup with a good primary is restored;
+both bad means no valid GPT. A stale GPT may survive a legacy reformat, so check LBA 0 for a protective MBR.
+
+**GUID on-disk byte order** (Appendix A, not chapter 5; Tables A.1 and A.2): TimeLow offset 0 (4), TimeMid 4 (2),
+TimeHighAndVersion 6 (2), ClockSeqHighAndReserved 8, ClockSeqLow 9, Node 10 (6); the first three fields are little
+endian and the last eight bytes are in order. In the text form `aabbccdd-eeff-gghh-iijj-kkllmmnnoopp`, "dd" is byte 0 and
+"aa" is byte 3. This agrees with `D:\code\vhdkit\docs\sources.md` R7 (confirmed there on real images). No worked
+example was read, so the first test vector is the ESP GUID of Table 5.7 against this rule (hand-built, **derived**).
+
+Logical block size: the chapter discusses 512 and 4096 bytes; how a reader learns the block size of an image is not in
+the pages read. The crate takes it from the caller and probes (see `ROADMAP.md`).
+
+### CRC
+
+The page says "32-bit CRC" and does not name the polynomial or reflection. **Unverified.** The usual reading is the
+zlib CRC-32 (polynomial 0x04C11DB7 reflected, initial and final complement); `partwire/docs/sources.md` reports that
+`zlib.crc32` reproduces the header checksum and the entry-array checksum of one bridgeOS image (a fixture, a pointer
+only). `ROADMAP.md` row `gpt.crc` stays open until a named source or a published vector is read; a CRC-32 check value
+needs a citation (vhdkit did the same for CRC-32C from RFC 7143).
+
+## Apple Partition Map (Inside Macintosh: Devices; TN1189) read (web)
+
+Types are Pascal `Integer` (16 bits) and `LongInt` (32 bits) in packed records. **The pages state no byte order and no
+offsets.** The offsets below are the subagent's running sums of the stated types, each record summing to 512 bytes
+(**derived**). Big-endian is the expectation for 68k-era Macintosh data but is **unverified**: no page read says so.
+
+Driver Descriptor Record, "always located at physical block 0" (Devices-121): sbSig 0 (2; must equal `sbSIGWord`, **the
+value is not on the pages read; 'ER' 0x4552 appears only in a TN1189 summary and is unverified**); sbBlkSize 2 (2, bytes
+per block); sbBlkCount 4 (4); sbDevType 8 (2, reserved); sbDevId 10 (2, reserved); sbData 12 (4, reserved); sbDrvrCount
+16 (2); ddBlock 18 (4); ddSize 22 (2, in 512-byte blocks); ddType 24 (2; TN1189: MacSCSI 0x0001, MacATA 0x0701, chained
+types 0xFFFF and 0xF8FF); ddPad 26 (486).
+
+Partition map entry (Devices-121, Devices-126), one per block, the map "always begins at physical block 1": pmSig 0 (2;
+`pMapSIG` $504D 'PM', verbatim from Devices-126, which also says an older $5453 is still supported); pmSigPad 2 (2,
+zero); pmMapBlkCnt 4 (4; size of the whole map in blocks, duplicated in every entry); pmPyPartStart 8 (4); pmPartBlkCnt
+12 (4); pmPartName 16 (32); pmParType 48 (32); pmLgDataStart 80 (4); pmDataCnt 84 (4); pmPartStatus 88 (4);
+pmLgBootStart 92 (4); pmBootSize 96 (4); pmBootAddr 100 (4); pmBootAddr2 104 (4); pmBootEntry 108 (4); pmBootEntry2
+112 (4); pmBootCksum 116 (4); pmProcessor 120 (16); pmPad 136 (376).
+
+Block size: `sbBlkSize` is the device block size in bytes; TN1189 (verbatim) says all drive I/O is in 512-byte logical blocks.
+The unit of the partition map fields is "blocks" in Devices-121; that it is the 512-byte block is TN1189's rule, and how
+the two reconcile on a 2048-byte-block device is **unverified**.
+
+Type strings (Devices-126, verbatim): Apple_partition_map, Apple_Driver, Apple_Driver43, Apple_MFS, Apple_HFS,
+Apple_Unix_SVR2, Apple_PRODOS, Apple_Free, Apple_Scratch; names beginning "Apple_" are reserved. TN1189 adds
+Apple_Driver_ATA, Apple_Driver_ATAPI, Apple_Driver43_CD, Apple_FWDriver, Apple_Void, Apple_Patches. `pmPartStatus` flags
+(TN1189 enum): bit 0 (0x1) valid, 0x2 allocated, 0x4 in use, 0x8 boot valid, 0x10 readable, 0x20 writeable.
+The summary-derived items (an 'QSCZ' pmPad example) are not used.
+
+## Spec statements that shape the design
+
+- GPT is two headers and two arrays; neither is trusted until its CRCs and `MyLBA` check, and the reader must say which
+  copy it used (5.3.2). It does not repair (read-only).
+- A disk with GPT has a protective MBR at LBA 0 with one 0xEE record; an MBR reader must not present that record as a
+  partition (5.2.3).
+- An unused GPT entry is all zero; entry size is a field, not 128 (5.3.1, 5.3.3).
+
+## Not found / unverified (the M1 and M2 blockers)
+
+- Not found in corpus: UEFI specification, MBR specification, Apple Partition Map documentation.
+- Unverified: MBR LBA byte order; GPT header integer byte order; the CRC variant; CHAR16 as UTF-16; APM byte order,
+  `sbSIGWord` value and block-unit reconciliation; the MBR "424 versus 440" boot code size noted above.
+- Not read: UEFI figures 5.1 to 5.4; TN1189 after offset 79,846; extended MBR partitions; hybrid MBRs.
+- Not in M0 scope but listed in `PLAN.md`: NTFS and WIM specifications (`ntfskit`, `wimkit`).

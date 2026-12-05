@@ -1,6 +1,14 @@
 # Instructions for coding agents
 
-`diskkit` is a Rust crate (edition 2024, MSRV 1.85). Read `docs/layout.md` before adding modules.
+`diskkit` is a Rust library crate (edition 2024, MSRV 1.85): a sans-I/O disk layer. It will hold the `ByteSource`
+trait, `Slice`, partition-table readers (MBR, GPT, Apple Partition Map) and a probe, between a container (`vhdkit`) and
+a file-system reader (`ntfskit`, planned). `PLAN.md` is the stack and the owner decisions, `ROADMAP.md` the obligation
+matrix, `docs/sources.md` the specification spine and what is unverified. This file takes precedence over
+`D:\code\AGENTS.md` for work in this project. Read `docs/layout.md` before adding modules. It is not registered in
+`PORTFOLIO.md` or `projecthub`; the coordinator does that.
+
+**State (2026-12-04): M0 is done, no library code exists.** Do not start M1 (`ByteSource`, `Slice`, GPT) until the owner
+has settled `PLAN.md` owner decision 1, where `ByteSource` lives.
 
 ## Commands
 
@@ -9,14 +17,39 @@ Run these from this directory; all four must pass before a change is done.
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
     cargo test
-    cargo doc --no-deps
+    cargo doc --no-deps          # with RUSTDOCFLAGS=-D warnings
+
+`python -m projecthub shells verify --rust D:/code/diskkit` runs the gate set in one pass once the coordinator has
+registered the project. `cargo test` reports the `#[ignore]` stubs as ignored; that is the expected state of `[open]` rows.
 
 ## Invariants
 
-- `unsafe` is forbidden by the lint table in `Cargo.toml`; do not relax it to make something compile.
-- Never run `cargo fmt` or `cargo clippy --fix` outside this directory.
+1. **No layout, field value or section number from memory.** None of the three specifications is in the corpus
+   (`D:\reference`): the UEFI 2.10 GPT chapter and Apple's Inside Macintosh: Devices were read from the publishers' web
+   pages (`docs/sources.md`). Cite the section in `docs/sources.md` in the same change as the row that uses it. A fact
+   listed there as unverified (MBR LBA byte order, GPT header byte order, the CRC-32 variant, APM byte order and
+   signature value, the MBR BootCode size) blocks the row that needs it until a source states it. `D:\code\partwire`
+   (the Python GPT reader) is a pointer, never the authority.
+2. **Sans-I/O and read-only.** The caller supplies bytes through `ByteSource`; the crate never opens a file, repairs a
+   table or writes a sector. `FileSource` is a later, feature-gated adapter (owner decision 3).
+3. **`unsafe` is forbidden** by the lint table in `Cargo.toml`; do not relax it to make something compile.
+4. **Check before allocating.** No count, length or LBA read from an image sizes an allocation or a loop before it is
+   checked against the source length and a cap (entry count times entry size, APM map size).
+5. **The matrix and the code agree.** `ROADMAP.md` rows are `Status | Obligation | Anchor | Test`; a row is `[ok]` only
+   when the tests it names exist and would fail if the behaviour regressed (break the code once, watch it fail, revert).
+   Tests for unbuilt rows are `#[ignore]` stubs under `tests/` whose reason names the row id; fill them in, never delete
+   them. A test that cannot fail is not a test.
+6. **Test vectors say where they come from.** None of the specifications gives a test vector, so every image in a test is
+   hand-built from `docs/sources.md` (say so in the test) or comes from a real image the owner supplies.
+7. **A partition table never parses a file system, and a file system never parses a partition table** (`PLAN.md`).
+   `diskkit` owns no container and no file system.
+8. **`publish = false` stays** until the owner decides to publish.
+
+## Rules
+
+- Never run `cargo fmt`, `cargo clippy --fix` or a cache cleaner outside this directory, and never from `D:\code`.
 - Do not raise `rust-version` without updating `clippy.toml`, `docs/msrv.md` and CI together.
-- Do not add a dependency without saying why in the commit message.
-- Write scratch output outside the repository; `git add -A` will commit it.
-- A test that cannot fail is not a test: break the code once, watch it fail, revert.
+- Do not add a dependency without saying why, with its licence, in the commit message. There is none today.
+- Write scratch output outside the repository (the temp directory); `git add -A` will commit it.
+- Do not delete a markdown heading; the pre-commit hook refuses it.
 - Commit messages carry no AI attribution trailer.

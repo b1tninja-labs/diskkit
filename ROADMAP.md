@@ -1,0 +1,71 @@
+# diskkit roadmap: the obligation matrix and the open decisions
+
+Written 2026-12-04 (M0). `diskkit` is a Rust library crate: a sans-I/O byte-source trait, partition-table readers (MBR,
+GPT, APM) and partition slices, between a container (`vhdkit`) and a file-system reader (`ntfskit`, planned). `PLAN.md`
+holds the stack and the names. Rows are `Status | Obligation | Anchor | Test`, the grammar `projecthub sync` reads for
+Rust projects; the row id leads the Obligation cell and the milestone closes it.
+
+Status:
+
+- `[ok]` the named tests exist and passed, and each was shown to fail when the behaviour it checks was broken once.
+- `[open]` not built; every named test is an `#[ignore]` stub under `tests/` whose reason names the row id (never
+  deleted, filled in when the row is built).
+
+Anchors cite the documents as read (`docs/sources.md`). **None of the three specifications is in the corpus**; the
+layouts were read from the publishers' web pages, so every row inherits that state, and rows marked *blocked* wait on a
+fact `docs/sources.md` lists as unverified.
+
+## Milestones
+
+| Milestone | Ends with | Rows |
+|---|---|---|
+| M0 | Sources read and recorded in `docs/sources.md`; this matrix; stubs. **Done 2026-12-04 except the owner decisions** | none (review of `docs/sources.md`) |
+| M1 | `ByteSource`, `Slice`, GPT. **Do not start until owner decision D1 is settled** | `core.*`, `gpt.*` |
+| M2 | MBR, APM, probe, partition slices | `mbr.*`, `apm.*`, `probe.*`, `part.slice` |
+| M3 to M4 | `ntfskit` (another crate) | none here |
+| M5 | `vhdx.consumer` closes: a hive read from a real image | `vhdx.consumer`, `part.file` |
+
+## Obligations
+
+| Status | Obligation | Anchor | Test |
+|---|---|---|---|
+| [open] | `core.source`: the `ByteSource` trait: exact reads at an offset, `len`, errors for out-of-range; implemented for byte slices. **Blocked on owner decision D1 (PLAN.md decision 1, where `ByteSource` lives); do not write code until it is settled** (M1) | PLAN.md; vhdkit `ByteSource` | `core::byte_slice_exact_read` ; `core::read_past_end_is_an_error` |
+| [open] | `core.slice`: `Slice`: an offset and length of another source; reads are bounds-checked against the slice, offset plus length overflow is an error, no read reaches outside it (M1) | PLAN.md | `core::slice_reads_stay_inside` ; `core::slice_overflow_is_an_error` |
+| [open] | `core.hostile`: no count, length or offset from the image sizes an allocation or a loop before it is checked against the source length and a cap; truncation and bit-flip sweeps over every table never panic (M1, M2) | PLAN.md; AGENTS.md invariant 4 | `core::crafted_tables_error_without_allocating` ; `core::truncation_and_bitflip_sweep_never_panics` |
+| [open] | `core.noio`: no I/O, clock, randomness or `unsafe` in the core, enforced by the lint table and a grep test (M1) | PLAN.md; Cargo.toml lints | `core::core_has_no_io_and_no_unsafe` |
+| [open] | `gpt.crc`: the CRC-32 variant is named by a read source or a published vector, then implemented; header CRC is over HeaderSize bytes with the field zeroed (M1). **Blocked: the variant is unverified (docs/sources.md, CRC)** | UEFI 2.10 5.3.1, Table 5.5; docs/sources.md CRC | `gpt::crc_published_vector` ; `gpt::header_crc_zeroes_its_own_field` |
+| [open] | `gpt.guid`: a GUID is 16 bytes on disk and prints as `Data1-Data2-Data3-Data4` with the first three fields little-endian; ESP GUID `C12A7328-F81F-11D2-BA4B-00A0C93EC93B` is the vector (hand-built) (M1) | UEFI 2.10 Appendix A, Tables A.1, A.2, 5.7; vhdkit R7 | `gpt::guid_byte_order_esp_vector` ; `gpt::zero_guid_is_unused` |
+| [open] | `gpt.header`: GPT header at LBA 1 and at the last LBA: signature `EFI PART`, revision 0x00010000, HeaderSize 92 to the block size, reserved zero, fields at the offsets in docs/sources.md; MyLBA names the block read; FirstUsableLBA at most LastUsableLBA; a header over one block or short is invalid (M1) | UEFI 2.10 5.3.1, Table 5.5 | `gpt::header_fields_at_offsets` ; `gpt::bad_signature_or_header_size_rejected` ; `gpt::my_lba_must_match_where_it_was_read` |
+| [open] | `gpt.entries`: entry array at PartitionEntryLBA: SizeOfPartitionEntry is 128 x 2^n, count times size checked against the source and a cap before any allocation; entry fields at the documented offsets; all-zero type GUID is unused; EndingLBA at least StartingLBA and both inside FirstUsable..LastUsable (M1) | UEFI 2.10 5.3.1, 5.3.3, Table 5.6 | `gpt::entry_fields_at_offsets` ; `gpt::entry_size_not_128_times_power_of_two_rejected` ; `gpt::entry_array_count_over_cap_is_limit_error` ; `gpt::unused_entries_are_skipped` |
+| [open] | `gpt.entries.crc`: PartitionEntryArrayCRC32 covers count times size bytes, slack in the last block excluded; a mismatch invalidates that header (M1) | UEFI 2.10 5.3.1, Table 5.5 | `gpt::entry_array_crc_mismatch_invalidates_header` |
+| [open] | `gpt.backup`: both headers are read and validated; the report says which copy was used and whether they agree (swapped MyLBA and AlternateLBA, equal array contents); primary bad and backup good uses the backup read-only, never repairs; both bad is no GPT (M1) | UEFI 2.10 5.3.2 | `gpt::primary_bad_backup_good_uses_backup` ; `gpt::both_bad_is_no_gpt` ; `gpt::report_says_which_copy_and_whether_they_agree` |
+| [open] | `gpt.overlap`: partitions must not overlap; an overlap is reported as `Invalid`, not silently accepted (M1) | UEFI 2.10 5.3.1 | `gpt::overlapping_entries_rejected` |
+| [open] | `gpt.attrs`: attribute bits 0 to 2 named, bits 3 to 47 undefined (reported, not refused), bits 48 to 63 type-specific and kept (M1) | UEFI 2.10 5.3.3, Table 5.8 | `gpt::attribute_bits_split` |
+| [open] | `gpt.blocksize`: 512-byte and 4096-byte logical blocks: LBAs scale with the block size, a header that does not fit the block is invalid; how the block size is learned for an image is the caller's, with a probe trying 512 then 4096 (M1, M2) | UEFI 2.10 5.3.1; docs/sources.md | `gpt::the_same_disk_at_512_and_4096_bytes` ; `gpt::probe_tries_512_then_4096` |
+| [open] | `gpt.protective`: LBA 0 of a GPT disk is a protective MBR: one 0xEE record starting at LBA 1, signature 0xAA55; a missing or non-protective MBR is reported, not fatal (M1) | UEFI 2.10 5.2.3, Tables 5.3, 5.4 | `gpt::protective_mbr_record_checked` ; `gpt::missing_protective_mbr_is_reported` |
+| [open] | `mbr.sector`: MBR in LBA 0: signature 0xAA55 at 510, disk signature at 440, four 16-byte records at 446; offsets re-read from the page first (BootCode size conflict, docs/sources.md) (M2) | UEFI 2.10 5.2.1, Table 5.1 | `mbr::sector_fields_at_offsets` ; `mbr::bad_signature_rejected` |
+| [open] | `mbr.record`: partition record: OSType, StartingLBA, SizeInLBA at the documented offsets; records with OSType 0 or SizeInLBA 0 are unused; CHS is ignored. **Blocked: byte order of the two LBA fields is unverified** (M2) | UEFI 2.10 5.2.1, Table 5.2 | `mbr::record_fields_at_offsets` ; `mbr::empty_records_are_skipped` |
+| [open] | `mbr.validate`: records inside the disk and not overlapping; a 0xEE record means a protective MBR, so the table is not presented as MBR partitions (M2) | UEFI 2.10 5.2.1, 5.2.3 | `mbr::overlap_rejected` ; `mbr::record_past_end_rejected` ; `mbr::protective_record_is_not_a_partition` |
+| [open] | `mbr.extended`: extended and logical partitions. **Blocked: no source read (docs/sources.md, Not found)**; stays a marker | not found | `mbr::extended_partitions` |
+| [open] | `apm.ddm`: Driver Descriptor Record in block 0: signature, block size and count; **blocked on the sbSIGWord value and on byte order, both unverified** (M2) | Inside Macintosh: Devices (Devices-121); docs/sources.md | `apm::ddm_fields_at_offsets` ; `apm::bad_ddm_signature_rejected` |
+| [open] | `apm.entry`: partition map entry at block 1 onward: signature `PM` 0x504D (0x5453 accepted), reserved zero, start, count, name and type strings (32 bytes, NUL padded), status; every entry repeats pmMapBlkCnt (M2) | Devices-121, Devices-126; docs/sources.md | `apm::entry_fields_at_offsets` ; `apm::entries_disagreeing_on_map_size_rejected` |
+| [open] | `apm.map`: the map size comes from pmMapBlkCnt, checked against the source and a cap before reading; entries typed Apple_Free are not partitions; the map's own Apple_partition_map entry is reported (M2) | Devices-121, Devices-126 | `apm::map_count_checked_before_reading` ; `apm::free_entries_skipped` |
+| [open] | `apm.blocksize`: 512-byte logical blocks versus sbBlkSize: the reconciliation is **unverified**; until read, the reader refuses a map whose block size is not 512 (M2) | TN1189; docs/sources.md | `apm::non_512_block_size_is_unsupported` |
+| [open] | `probe.kind`: a probe says what a source starts with: GPT (protective MBR plus `EFI PART` at LBA 1), MBR, APM, or none; GPT wins over MBR when the protective record is present; hybrid MBRs are reported as unsupported, not guessed (M2) | UEFI 2.10 5.2.3; docs/sources.md | `probe::gpt_before_mbr` ; `probe::apm_detected` ; `probe::unknown_source_is_none` |
+| [open] | `part.slice`: a partition is a `Slice` of the disk from StartingLBA to EndingLBA inclusive (GPT), from StartingLBA for SizeInLBA (MBR), from pmPyPartStart for pmPartBlkCnt (APM); each is range-checked against the source (M2) | UEFI 2.10 5.2.1, 5.3.3; Devices-121 | `part::gpt_slice_inclusive_end` ; `part::mbr_slice_uses_size` ; `part::apm_slice_uses_block_count` |
+| [open] | `part.file`: `FileSource`: positioned reads on a file behind a `std` feature. **Blocked on owner decision 3 (PLAN.md)** (later) | PLAN.md decision 3 | `part::file_source_reads_at_offsets` |
+| [open] | `vhdx.consumer`: the adapter that exposes a `vhdkit` image as a `ByteSource`, behind a feature, so `vhdkit` does not depend on `diskkit`. **Blocked on owner decision 1** (M5) | PLAN.md ladder M5; vhdkit ROADMAP D4, D5 | `core::vhdkit_adapter_reads_a_vhdx_as_bytes` |
+
+## Open owner decisions
+
+- **D1 (PLAN.md decision 1), where `ByteSource` lives.** Recommendation in `PLAN.md`: in `diskkit`, with a `vhdkit`
+  adapter behind a feature. Blocks `core.source` and everything that reads through it. No M1 code is written until the
+  owner settles it.
+- **D2 (PLAN.md decision 2), whether `wimkit` is built.** Not a `diskkit` row.
+- **D3 (PLAN.md decision 3), where `FileSource` lives.** Recommendation: `diskkit` behind a `std` feature (row `part.file`).
+- **D4 (PLAN.md decision 4), registration** in `projecthub` and `PORTFOLIO.md`: the coordinator's step, not done here.
+- **D5, import the UEFI Specification and Apple's Inside Macintosh: Devices into the corpus**, so the rows stop resting on a
+  web reading. Without it the byte-order and CRC rows stay blocked or rest on a fixture.
+- **D6, caps.** Maximum entry-array bytes (a count times a size read from the image), maximum APM map size, and how many
+  logical-block sizes the probe tries (512 and 4096 are the two the UEFI chapter discusses). The specification fixes a
+  16,384-byte minimum array but no maximum; the owner picks defaults.

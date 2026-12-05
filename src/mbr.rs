@@ -2,7 +2,7 @@
 //!
 //! Everything takes `&[u8]`; nothing here opens a file or reads a sector. CHS fields are kept raw and never decoded.
 //! The `BootCode` size is not modelled: `docs/sources.md` records a 424 versus 440 conflict, so only the offsets on which
-//! the page's tables agree are used. Extended and logical partitions are out of scope (row `mbr.extended`, no source).
+//! the page's tables agree are used. Extended partitions are walked by [`ExtendedWalker`], built from secondary sources.
 
 use core::fmt;
 
@@ -238,5 +238,192 @@ impl Sector {
             });
         }
         Ok(out)
+    }
+}
+
+/// `OSType` values that mark an extended partition: 0x05 (CHS), 0x0F (LBA) and 0x85.
+///
+/// **Secondary source:** util-linux `pt-mbr.h` lists all three; Wikipedia says 0x05 and 0x0F; Microsoft's list has only
+/// 0x05 (`docs/sources.md`, second pass). No specification states this.
+pub const EXTENDED_OS_TYPES: [u8; 3] = [0x05, 0x0F, 0x85];
+
+/// True when `os_type` is one of [`EXTENDED_OS_TYPES`].
+#[must_use]
+pub const fn is_extended_type(os_type: u8) -> bool {
+    matches!(os_type, 0x05 | 0x0F | 0x85)
+}
+
+/// Why an extended boot record (EBR) chain was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtendedError {
+    /// The EBR sector itself was refused ([`Error::TooShort`] or [`Error::BadSignature`]).
+    Sector(Error),
+    /// The extended partition's end does not fit in 64 bits.
+    BadExtendedRange,
+    /// Record 3 or 4 of an EBR is not all zero.
+    JunkRecord {
+        /// Index (2 or 3) of the record.
+        index: usize,
+    },
+    /// The logical partition in record 1 does not lie inside the extended partition.
+    LogicalOutOfRange,
+    /// A non-zero link record whose `OSType` is not an extended type, or whose size is zero.
+    BadLink,
+    /// The link points outside the extended partition, or its arithmetic overflows.
+    LinkOutOfRange,
+    /// The link does not move forward, so following it would loop.
+    LinkNotForward,
+    /// More EBRs were presented than the caller's cap allows.
+    TooManyLinks,
+    /// [`ExtendedWalker::next`] was called after the chain ended or failed.
+    Finished,
+}
+
+impl fmt::Display for ExtendedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sector(e) => write!(f, "EBR sector refused: {e}"),
+            Self::BadExtendedRange => f.write_str("extended partition range overflows 64 bits"),
+            Self::JunkRecord { index } => write!(f, "EBR record {index} is not zero"),
+            Self::LogicalOutOfRange => {
+                f.write_str("EBR logical partition lies outside the extended partition")
+            }
+            Self::BadLink => f.write_str("EBR link record is not a sized extended-type record"),
+            Self::LinkOutOfRange => f.write_str("EBR link lies outside the extended partition"),
+            Self::LinkNotForward => f.write_str("EBR link does not move forward (loop)"),
+            Self::TooManyLinks => f.write_str("EBR chain is longer than the allowed cap"),
+            Self::Finished => f.write_str("EBR chain already ended"),
+        }
+    }
+}
+
+impl core::error::Error for ExtendedError {}
+
+/// A logical partition found in an EBR, as an absolute range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Logical {
+    /// Absolute first block (record 1's `StartingLBA` plus this EBR's own LBA).
+    pub start: u64,
+    /// Number of blocks.
+    pub size: u64,
+    /// `OSType` of record 1.
+    pub os_type: u8,
+    /// Absolute LBA of the next EBR, or `None` when this was the last.
+    pub next_ebr: Option<u64>,
+}
+
+/// One step of the walk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// A logical partition; `next_ebr` says whether to fetch another sector.
+    Logical(Logical),
+    /// This EBR holds no logical partition but links onward: fetch the sector at this absolute LBA.
+    NextEbrLba(u64),
+    /// This EBR holds nothing and does not link: the chain is over.
+    End,
+}
+
+/// Sans-I/O walker over an extended-partition chain.
+///
+/// **Built from secondary sources** (util-linux code and Wikipedia; `docs/sources.md`, second pass), not a specification.
+/// The caller reads the sector at [`next_lba`](Self::next_lba) (first the extended partition's start), hands it to
+/// [`next`](Self::next), and repeats until the walker asks for no more sectors. Record 1's `StartingLBA` is relative to the
+/// EBR's own sector; record 2, the link, is relative to the start of the extended partition.
+#[derive(Clone, Copy, Debug)]
+pub struct ExtendedWalker {
+    ext_start: u64,
+    ext_end: u64,
+    max_links: usize,
+    seen: usize,
+    next: Option<u64>,
+}
+
+impl ExtendedWalker {
+    /// Start a walk over the extended partition `[ext_start, ext_start + ext_size)`, accepting at most `max_links` EBRs.
+    ///
+    /// # Errors
+    /// [`ExtendedError::BadExtendedRange`] when the end does not fit in 64 bits.
+    pub fn new(ext_start: u64, ext_size: u64, max_links: usize) -> Result<Self, ExtendedError> {
+        let ext_end = ext_start
+            .checked_add(ext_size)
+            .ok_or(ExtendedError::BadExtendedRange)?;
+        Ok(Self {
+            ext_start,
+            ext_end,
+            max_links,
+            seen: 0,
+            next: (ext_size > 0).then_some(ext_start),
+        })
+    }
+
+    /// Absolute LBA of the EBR the caller must supply next, or `None` when the walk is over.
+    #[must_use]
+    pub const fn next_lba(&self) -> Option<u64> {
+        self.next
+    }
+
+    /// Parse the EBR sector found at [`next_lba`](Self::next_lba).
+    ///
+    /// # Errors
+    /// An [`ExtendedError`]; after any error, and after the chain ends, the walker is finished.
+    pub fn next(&mut self, ebr_sector: &[u8]) -> Result<Step, ExtendedError> {
+        let Some(here) = self.next.take() else {
+            return Err(ExtendedError::Finished);
+        };
+        if self.seen >= self.max_links {
+            return Err(ExtendedError::TooManyLinks);
+        }
+        self.seen += 1;
+        let sector = Sector::parse(ebr_sector).map_err(ExtendedError::Sector)?;
+        for (index, junk) in sector.records.iter().enumerate().skip(2) {
+            if *junk != Record::default() {
+                return Err(ExtendedError::JunkRecord { index });
+            }
+        }
+        let rec = &sector.records[0];
+        let logical = if rec.is_used() {
+            let start = here
+                .checked_add(u64::from(rec.starting_lba))
+                .ok_or(ExtendedError::LogicalOutOfRange)?;
+            let size = u64::from(rec.size_in_lba);
+            match start.checked_add(size) {
+                Some(end) if end <= self.ext_end => {}
+                _ => return Err(ExtendedError::LogicalOutOfRange),
+            }
+            Some((start, size, rec.os_type))
+        } else {
+            None
+        };
+        let link = &sector.records[1];
+        let next = if *link == Record::default() {
+            None
+        } else {
+            if !is_extended_type(link.os_type) || link.size_in_lba == 0 {
+                return Err(ExtendedError::BadLink);
+            }
+            let lba = self
+                .ext_start
+                .checked_add(u64::from(link.starting_lba))
+                .ok_or(ExtendedError::LinkOutOfRange)?;
+            match lba.checked_add(u64::from(link.size_in_lba)) {
+                Some(end) if end <= self.ext_end => {}
+                _ => return Err(ExtendedError::LinkOutOfRange),
+            }
+            if lba <= here {
+                return Err(ExtendedError::LinkNotForward);
+            }
+            Some(lba)
+        };
+        self.next = next;
+        Ok(match (logical, next) {
+            (Some((start, size, os_type)), next_ebr) => Step::Logical(Logical {
+                start,
+                size,
+                os_type,
+                next_ebr,
+            }),
+            (None, Some(lba)) => Step::NextEbrLba(lba),
+            (None, None) => Step::End,
+        })
     }
 }

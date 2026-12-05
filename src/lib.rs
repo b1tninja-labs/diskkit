@@ -1,5 +1,6 @@
 //! Sans-I/O disk layer: the byte-source trait, partition maps (MBR, GPT, APM) and partition slices, shared by the image and file-system readers
 
+pub mod apm;
 pub mod gpt;
 pub mod guid;
 

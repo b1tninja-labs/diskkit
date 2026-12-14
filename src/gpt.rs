@@ -112,8 +112,9 @@ fn take<const N: usize>(buf: &[u8], off: usize) -> Result<[u8; N], Error> {
         .ok_or(Error::Truncated)
 }
 
-// BYTE ORDER ASSUMPTION: docs/sources.md records the GPT integer byte order as UNVERIFIED (little-endian is assumed).
-// It is decided in exactly these three functions; every integer in this module goes through them.
+// BYTE ORDER: no specification page read states it; little-endian is what a real Windows-written disk and an
+// sfdisk-written one hold (docs/sources.md, "Real-image check" and the 2026-12-13 section). It is decided in exactly
+// these three functions; every integer in this module goes through them.
 fn le_u16(buf: &[u8], off: usize) -> Result<u16, Error> {
     take(buf, off).map(u16::from_le_bytes)
 }
@@ -133,8 +134,8 @@ const REVISION: u32 = 0x0001_0000;
 const MIN_HEADER_SIZE: u32 = 92;
 const MIN_ENTRY_SIZE: u32 = 128;
 
-/// A parsed GPT header (Table 5.5). Integers are read little-endian, which is an unverified assumption
-/// (see `le_u32`). The CRC fields are kept as read and are not checked (row `gpt.crc` is blocked).
+/// A parsed GPT header (Table 5.5). Integers are read little-endian (see `le_u32`). [`Header::parse`] keeps the CRC
+/// fields as read; [`Header::verify_header_crc`] and [`Header::verify_array_crc`] check them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {
     /// `HeaderSize`, 92 up to the block length.

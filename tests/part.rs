@@ -1,13 +1,41 @@
 //! Partitions as slices and `FileSource` (`part.*`, M2 and later).
-//! The `part.slice` tests cover the byte-range arithmetic only; the `Slice` type waits for owner decision 1. Every image
+//! The `part.slice` tests cover the byte-range arithmetic and the `Slice` of the disk built from it. Every image
 //! is hand-built from `docs/sources.md` and parsed by the public parsers (GPT and MBR little-endian, APM big-endian: the
 //! unverified assumptions the parser tests already pin). The `part.file` stub stays `#[ignore]`d with its ROADMAP.md row
 //! id and is filled in when the row is built.
 
+use diskkit::ByteSource;
 use diskkit::apm;
 use diskkit::gpt::{self, Header};
 use diskkit::mbr::Sector;
-use diskkit::part::{ByteRange, Error};
+use diskkit::part::{ByteRange, Error, apm_slice, gpt_slice, mbr_slice};
+use diskkit::source::{self, Slice};
+
+/// A disk of `blocks` 512-byte blocks in which every byte of block `n` is `n` modulo 251, so a slice that starts or ends
+/// one block out reads the wrong value.
+fn numbered_disk(blocks: usize) -> Vec<u8> {
+    (0..blocks * 512)
+        .map(|i| u8::try_from(i / 512 % 251).unwrap())
+        .collect()
+}
+
+/// Checks that `s` is exactly blocks `first..=last` (512 bytes each) of a [`numbered_disk`].
+fn assert_blocks(s: &Slice<&[u8]>, first: usize, last: usize) {
+    assert_eq!(s.offset(), first as u64 * 512);
+    assert_eq!(s.len(), (last - first + 1) as u64 * 512);
+    let mut all = vec![0u8; (last - first + 1) * 512];
+    s.read_at(0, &mut all).unwrap();
+    assert_eq!(usize::from(all[0]), first % 251);
+    assert_eq!(usize::from(all[all.len() - 1]), last % 251);
+    // Nothing past the partition is reachable, even though the disk goes on.
+    assert_eq!(
+        s.read_at(s.len(), &mut [0u8; 1]),
+        Err(source::Error::OutOfRange {
+            offset: s.len(),
+            len: 1
+        })
+    );
+}
 
 fn put(buf: &mut [u8], off: usize, bytes: &[u8]) {
     buf[off..off + bytes.len()].copy_from_slice(bytes);
@@ -57,6 +85,18 @@ fn gpt_slice_inclusive_end() {
         assert_eq!(ByteRange::from_gpt(&e, bs, disk + bs).unwrap(), r);
         assert_eq!(ByteRange::from_gpt(&e, bs, u64::MAX).unwrap(), r);
     }
+    // The slice of the disk: the length comes from the source, not from the caller.
+    let disk = numbered_disk(101);
+    assert_blocks(&gpt_slice(&disk[..], &e, 512).unwrap(), 40, 99);
+    assert_eq!(
+        gpt_slice(&disk[..99 * 512], &e, 512).unwrap_err(),
+        Error::PastEnd
+    );
+    assert_eq!(
+        gpt_slice(&disk[..], &e, 0).unwrap_err(),
+        Error::ZeroBlockSize
+    );
+
     // A single-block partition (start == end) is one block long.
     let one = gpt_entry(7, 7);
     assert_eq!(
@@ -125,6 +165,12 @@ fn mbr_slice_uses_size() {
         assert_eq!(ByteRange::from_mbr(&e, bs, 149 * bs), Err(Error::PastEnd));
         assert_eq!(ByteRange::from_mbr(&e, bs, 151 * bs).unwrap(), r);
     }
+    let disk = numbered_disk(151);
+    assert_blocks(&mbr_slice(&disk[..], &e, 512).unwrap(), 100, 149);
+    assert_eq!(
+        mbr_slice(&disk[..150 * 512 - 1], &e, 512).unwrap_err(),
+        Error::PastEnd
+    );
     assert_eq!(
         ByteRange::from_mbr(&e, 0, u64::MAX),
         Err(Error::ZeroBlockSize)
@@ -176,6 +222,12 @@ fn apm_slice_uses_block_count() {
         assert_eq!(ByteRange::from_apm(&e, bs, disk - bs), Err(Error::PastEnd));
         assert_eq!(ByteRange::from_apm(&e, bs, disk + 1).unwrap(), r);
     }
+    let disk = numbered_disk(1065);
+    assert_blocks(&apm_slice(&disk[..], &e, 512).unwrap(), 64, 1063);
+    assert_eq!(
+        apm_slice(&disk[..1063 * 512], &e, 512).unwrap_err(),
+        Error::PastEnd
+    );
     assert_eq!(
         ByteRange::from_apm(&e, 0, u64::MAX),
         Err(Error::ZeroBlockSize)
@@ -211,6 +263,21 @@ fn from_blocks_edges_and_error_text() {
     ] {
         let dynamic: &dyn core::error::Error = &e;
         assert_ne!(dynamic.to_string(), "");
+    }
+}
+
+/// A range computed against a claimed disk length is checked again against the source it is applied to.
+#[test]
+fn a_range_becomes_a_slice_checked_against_the_source() {
+    let disk = numbered_disk(10);
+    let range = |offset, len| ByteRange { offset, len };
+    assert_blocks(&range(2 * 512, 8 * 512).slice(&disk[..]).unwrap(), 2, 9);
+    for r in [
+        range(2 * 512, 8 * 512 + 1),
+        range(10 * 512 + 1, 0),
+        range(u64::MAX, 2),
+    ] {
+        assert_eq!(r.slice(&disk[..]).unwrap_err(), Error::PastEnd, "{r:?}");
     }
 }
 

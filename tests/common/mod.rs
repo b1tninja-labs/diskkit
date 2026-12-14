@@ -4,6 +4,8 @@
 //! `mbr::lba_field`, `gpt::le_*` and `apm::be*`, pinned here, not proven.
 #![allow(dead_code)]
 
+pub mod gpt4096;
+
 // A 512-byte block with the 0xAA55 signature (byte 510 = 0x55, byte 511 = 0xAA) and nothing else.
 pub fn blank_mbr() -> [u8; 512] {
     let mut b = [0u8; 512];
@@ -34,7 +36,7 @@ pub fn protective_mbr(total_blocks: u64) -> [u8; 512] {
 // A primary GPT header block (Table 5.5) of `block_size` bytes read from LBA 1 on a disk of `total_blocks` blocks.
 // The layout scales with the block size: the entry array (128 entries of 128 bytes = 16,384 bytes) starts at LBA 2,
 // FirstUsableLBA is 2 plus the blocks the array occupies, LastUsableLBA leaves the same room before the backup.
-// CRC fields are left zero (the crate does not check them, row `gpt.crc`).
+// HeaderCRC32 is filled with the bit-by-bit CRC below; PartitionEntryArrayCRC32 is left zero (no probe checks it).
 pub fn gpt_header_block(block_size: usize, total_blocks: u64) -> Vec<u8> {
     let array_blocks = 16_384 / block_size as u64;
     let mut b = vec![0u8; block_size];
@@ -51,7 +53,26 @@ pub fn gpt_header_block(block_size: usize, total_blocks: u64) -> Vec<u8> {
     b[72..80].copy_from_slice(&2u64.to_le_bytes());
     b[80..84].copy_from_slice(&128u32.to_le_bytes());
     b[84..88].copy_from_slice(&128u32.to_le_bytes());
+    seal_header(&mut b);
     b
+}
+
+// HeaderCRC32 (Table 5.5): over the 92 header bytes with offsets 16 to 19 zero. A bit-by-bit loop written apart from
+// the crate's table; the variant is the one settled in docs/sources.md, "Real-image check".
+pub fn seal_header(block: &mut [u8]) {
+    block[16..20].fill(0);
+    let mut c = 0xFFFF_FFFFu32;
+    for &x in &block[..92] {
+        c ^= u32::from(x);
+        for _ in 0..8 {
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
+        }
+    }
+    block[16..20].copy_from_slice(&(!c).to_le_bytes());
 }
 
 // The first 8192 bytes of a GPT disk with `block_size`-byte blocks and `total_blocks` blocks: the protective MBR

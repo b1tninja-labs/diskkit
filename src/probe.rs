@@ -2,7 +2,7 @@
 //! (rows `gpt.protective`, `gpt.blocksize`, `probe.kind`).
 //!
 //! Layout facts come from `docs/sources.md` (UEFI 2.10 5.2.3, Tables 5.3 and 5.4; 5.3.1) and are inherited through
-//! [`crate::mbr`], [`crate::gpt`] and [`crate::apm`], so the unverified byte orders recorded there apply here too.
+//! [`crate::mbr`], [`crate::gpt`] and [`crate::apm`], so the caveats on their byte orders recorded there apply here too.
 //! Every function takes slices the caller already read; nothing here reads a source, and none panics on any input.
 //!
 //! APM is detected only from the partition map entry at block 1, never from block 0: the `sbSIGWord` value is
@@ -131,8 +131,10 @@ pub enum Kind {
 /// [`Protection::Malformed`]; use [`check_protective`] for the detail), [`Kind::Hybrid`] or
 /// [`Kind::ProtectiveWithoutGpt`]. A valid MBR without one is [`Kind::Mbr`], even when `apm_block1` also parses. Only
 /// when block 0 has no 0xAA55 signature is `apm_block1` tried. A GPT header with no MBR signature in block 0 is
-/// [`Kind::None`]: GPT is defined here as header plus protective MBR. The GPT header CRCs are not checked (`gpt.crc`
-/// is blocked).
+/// [`Kind::None`]: GPT is defined here as header plus protective MBR.
+///
+/// The GPT header CRC is **not** checked here, on purpose: [`Kind::Gpt`] says what the source starts with, not that the
+/// table is usable. A damaged primary header with a good backup is still a GPT disk; [`gpt::select`] decides validity.
 #[must_use]
 pub fn probe_kind(lba0: &[u8], lba1: &[u8], apm_block1: Option<&[u8]>) -> Kind {
     match check_protective(lba0) {
@@ -176,19 +178,53 @@ impl BlockSize {
     }
 }
 
-/// Finds the logical block size from the first 8192 bytes of a disk: tries 512 then 4096, each time parsing the block
-/// at byte offset `block_size` (LBA 1) with [`gpt::Header::parse`] and `read_lba` 1.
+/// The answer of [`probe_block`]: a block size, and whether the header that chose it passed its CRC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockProbe {
+    /// The logical block size.
+    pub size: BlockSize,
+    /// Whether the GPT header at LBA 1 of that size passed [`gpt::Header::verify_header_crc`]. `false` means the size
+    /// rests on the header fields alone (a damaged primary header, or bytes that only look like one).
+    pub header_crc_ok: bool,
+}
+
+/// Finds the logical block size from the first 8192 bytes of a disk. A candidate is a size for which the block at byte
+/// offset `size` (LBA 1) parses with [`gpt::Header::parse`] and `read_lba` 1, so a header that does not fit the block is
+/// not a candidate.
 ///
-/// Returns the first size that parses, or `None`. If both parse, **512 is reported**: the order is fixed, not a
-/// judgment about which is likelier. A prefix shorter than 8192 bytes is fine; a size whose block does not fit in it
-/// simply does not parse. Header CRCs are not checked (`gpt.crc` is blocked), so a stale or foreign header with the
-/// right fields still counts.
+/// A candidate whose header CRC verifies wins over one whose CRC does not, so a stale or damaged header at one size does
+/// not hide a good header at the other. Within the same class the order is 512 then 4096: fixed, not a judgment about
+/// which is likelier. When no candidate passes its CRC, the first that parses is still reported, with
+/// [`BlockProbe::header_crc_ok`] `false`, so that a reader can go on to the backup copy of a disk whose primary header is
+/// damaged ([`gpt::select`]). A prefix shorter than 8192 bytes is fine; a size whose block does not fit in it simply does
+/// not parse.
+#[must_use]
+pub fn probe_block(prefix: &[u8]) -> Option<BlockProbe> {
+    let mut unverified = None;
+    for size in [BlockSize::B512, BlockSize::B4096] {
+        let n = size.bytes();
+        let Some(block) = prefix.get(n..2 * n) else {
+            continue;
+        };
+        let Ok(header) = gpt::Header::parse(block, 1) else {
+            continue;
+        };
+        if header.verify_header_crc(block).is_ok() {
+            return Some(BlockProbe {
+                size,
+                header_crc_ok: true,
+            });
+        }
+        unverified.get_or_insert(BlockProbe {
+            size,
+            header_crc_ok: false,
+        });
+    }
+    unverified
+}
+
+/// The size [`probe_block`] found, without saying whether its header CRC passed.
 #[must_use]
 pub fn probe_block_size(prefix: &[u8]) -> Option<BlockSize> {
-    [BlockSize::B512, BlockSize::B4096].into_iter().find(|bs| {
-        let n = bs.bytes();
-        prefix
-            .get(n..2 * n)
-            .is_some_and(|block| gpt::Header::parse(block, 1).is_ok())
-    })
+    probe_block(prefix).map(|p| p.size)
 }

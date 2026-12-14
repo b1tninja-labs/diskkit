@@ -19,7 +19,8 @@ format is their own.
 - `--max-array-bytes N` is `GptCaps::max_array_bytes` (default 1 MiB): the largest GPT entry array that is read.
 - `--max-links N` is `Caps::max_links` (default 128): the most extended boot records read in total.
 
-The crate is a library plus the binary. `diskkit_cli::FileSource` is the read-only file source, `diskkit_cli::inspect`
+The crate is a library plus the binary. `diskkit_cli::FileSource` is the read-only file source (`diskkit::file::FileSource`,
+the library's `std` feature, re-exported), `diskkit_cli::inspect`
 runs over any `diskkit::ByteSource` and returns a `Report`, and `Report::render_json` and `Report::render_table` print
 it. `main.rs` only parses arguments and maps the outcome to an exit code.
 
@@ -54,12 +55,9 @@ Each partition: `index` (position in this list, from 0), `offset` and `len` (byt
   as `docs/sources.md` records); `name` is the 36-unit name up to the first zero unit, decoded as UTF-16 with lossy
   replacement (the specification page does not state that it is valid UTF-16).
 - MBR: `type` is the `OSType` byte as two lower-case hex digits (`"83"`); `name` is `null`. Primary records come first
-  (protective and extended ones included) then logical partitions. A logical partition has `type` `null` because
-  `readers::MbrTable` carries its byte range only; a note says so. Not worked around: the root crate is not changed for
-  this.
+  (protective and extended ones included) then logical partitions, whose type is `MbrTable::logical_types`.
 - APM: `type` and `name` are the `pmParType` and `pmPartName` strings up to the first NUL, lossy UTF-8. `Apple_Free`
-  entries are not partitions and are skipped. `ApmTable` holds ranges only, so the CLI re-reads the map blocks (already
-  checked against the cap and the file length by `read_apm`) to get the strings.
+  entries are not partitions and are skipped. The strings are `ApmTable::labels`.
 
 Strings are JSON-escaped; control characters and 0x7f are written as `\u00xx`.
 
@@ -168,8 +166,8 @@ The owner runs the real-image check.
 | `diskkit-cli inspect`, JSON and table, caps, exit codes, tests | exists |
 | `diskkit-vhdx inspect` over a non-differencing VHDX, exit-3 refusal of a parent, tests | exists |
 | Real-image check of either binary | left (owner) |
-| MBR logical partition types (needs a type in `MbrTable`) | left; root crate change |
-| APM names and types without re-reading the map (needs them in `ApmTable`) | left; root crate change |
+| MBR logical partition types (`MbrTable::logical_types`) | exists |
+| APM names and types without re-reading the map (`ApmTable::labels`) | exists |
 | Register both crates in `PORTFOLIO.md` / `projecthub` and CI | left (coordinator) |
 | Block size flag, `--max-apm-blocks`, a differencing chain with an explicit `--parent` | left, not planned |
-| Linux run of either binary | left; type-checked only by design, not run |
+| Linux run of either binary | `diskkit-cli` tests and a run on an `sfdisk`-written image (WSL, 2026-12-13); `diskkit-vhdx` left |

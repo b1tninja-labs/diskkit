@@ -309,6 +309,10 @@ fn core_has_no_io_and_no_unsafe() {
         "extern crate rand",
         "unsafe",
     ];
+    // The one exception: `src/file.rs`, the opt-in `FileSource` adapter (`part.file`), may name `std::fs`. Everything else
+    // on the list is refused there too.
+    let adapter = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/file.rs"));
+    let mut seen_adapter = false;
     let mut seen = 0;
     let mut stack = vec![std::path::PathBuf::from(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -322,13 +326,40 @@ fn core_has_no_io_and_no_unsafe() {
             } else if path.extension().is_some_and(|e| e == "rs") {
                 seen += 1;
                 let text = std::fs::read_to_string(&path).unwrap();
+                let is_adapter = path == adapter;
+                seen_adapter |= is_adapter;
                 for word in forbidden {
+                    if is_adapter && word == "std::fs" {
+                        continue;
+                    }
                     assert!(!text.contains(word), "{} contains `{word}`", path.display());
+                }
+                // No other module builds on the adapter, and the adapter only reads.
+                if is_adapter {
+                    for word in ["write(", "create(", "append(", "truncate("] {
+                        assert!(!text.contains(word), "{} contains `{word}`", path.display());
+                    }
+                } else {
+                    for word in ["crate::file", "FileSource::", "file::FileSource"] {
+                        assert!(!text.contains(word), "{} contains `{word}`", path.display());
+                    }
                 }
             }
         }
     }
     assert!(seen >= 5, "found only {seen} source files");
+    // The adapter is compiled only when asked for.
+    assert!(seen_adapter, "src/file.rs not found");
+    let lib = include_str!("../src/lib.rs").replace('\r', "");
+    assert!(
+        lib.contains("#[cfg(all(feature = \"std\", any(windows, unix)))]\npub mod file;\n"),
+        "`mod file` must stay behind the `std` feature"
+    );
+    let manifest = include_str!("../Cargo.toml").replace('\r', "");
+    assert!(
+        manifest.contains("\ndefault = []\n"),
+        "no feature is on by default"
+    );
 }
 
 #[test]

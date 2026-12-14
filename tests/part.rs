@@ -215,5 +215,80 @@ fn from_blocks_edges_and_error_text() {
 }
 
 #[test]
-#[ignore = "part.file: not built; see ROADMAP.md"]
-fn file_source_reads_at_offsets() {}
+#[cfg_attr(
+    not(all(feature = "std", any(windows, unix))),
+    ignore = "part.file: run with --features std (see ROADMAP.md)"
+)]
+fn file_source_reads_at_offsets() {
+    #[cfg(all(feature = "std", any(windows, unix)))]
+    {
+        use diskkit::ByteSource;
+        use diskkit::file::FileSource;
+        use diskkit::source::{self, Slice};
+        use std::io::ErrorKind;
+
+        let dir = std::env::temp_dir().join(format!("diskkit-file-source-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bytes.bin");
+        // 2000 bytes whose value depends on the whole offset (period 251), so a read at the wrong place shows.
+        let data: Vec<u8> = (0..2000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&path, &data).unwrap();
+
+        let src = FileSource::open(&path).unwrap();
+        assert_eq!(src.len(), 2000);
+        assert!(!src.is_empty());
+        // Out of order, so nothing depends on a shared cursor.
+        for (offset, len) in [
+            (1500usize, 500usize),
+            (0, 1),
+            (513, 700),
+            (3, 9),
+            (0, 2000),
+            (2000, 0),
+        ] {
+            let mut buf = vec![0u8; len];
+            src.read_at(offset as u64, &mut buf).unwrap();
+            assert_eq!(buf, data[offset..offset + len], "{offset} {len}");
+        }
+        for (offset, len) in [(1999u64, 2usize), (2000, 1), (2001, 0), (u64::MAX, 1)] {
+            let mut buf = vec![0xEEu8; len];
+            assert_eq!(
+                src.read_at(offset, &mut buf),
+                Err(source::Error::OutOfRange {
+                    offset,
+                    len: len as u64
+                })
+            );
+            assert!(buf.iter().all(|&b| b == 0xEE), "buffer touched at {offset}");
+        }
+        // It is a `ByteSource` like any other: a window of it reads the right bytes.
+        let window = Slice::new(&src, 100, 50).unwrap();
+        let mut buf = [0u8; 4];
+        window.read_at(46, &mut buf).unwrap();
+        assert_eq!(buf, data[146..150]);
+
+        // Opening and reading changed nothing.
+        assert_eq!(std::fs::read(&path).unwrap(), data);
+        // A file that shrinks afterwards is a source error, not a short or zero-filled read.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(1000)
+            .unwrap();
+        let mut buf = [0u8; 16];
+        assert_eq!(src.read_at(990, &mut buf), Err(source::Error::Source));
+        src.read_at(984, &mut buf).unwrap();
+        assert_eq!(buf, data[984..1000]);
+        drop(src);
+
+        // Only regular files open; a missing path keeps its kind.
+        assert_eq!(FileSource::open(&dir).unwrap_err().kind(), ErrorKind::Other);
+        assert_eq!(
+            FileSource::open(dir.join("missing")).unwrap_err().kind(),
+            ErrorKind::NotFound
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

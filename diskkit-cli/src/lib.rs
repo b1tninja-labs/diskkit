@@ -1,16 +1,16 @@
-//! The inspection behind `diskkit-cli`: a read-only [`FileSource`], [`inspect`] over any [`ByteSource`], and the JSON
-//! and table renderings of its [`Report`]. `docs/cli.md` is the contract.
+//! The inspection behind `diskkit-cli`: [`inspect`] over any [`ByteSource`], and the JSON and table renderings of its
+//! [`Report`]. `docs/cli.md` is the contract.
 //!
-//! The root `diskkit` crate does no I/O; this crate is where a file is opened. [`inspect`] itself takes any
-//! [`ByteSource`], so the VHDX front end (`diskkit-vhdx-cli`) reuses it over a virtual disk.
+//! The file is opened by [`FileSource`], `diskkit`'s read-only adapter (its `std` feature), re-exported here.
+//! [`inspect`] itself takes any [`ByteSource`], so the VHDX front end (`diskkit-vhdx-cli`) reuses it over a virtual disk.
 
 use std::fmt::Write as _;
-use std::fs::{File, OpenOptions};
 
+pub use diskkit::file::FileSource;
+use diskkit::gpt;
 use diskkit::probe::{self, Kind};
 use diskkit::readers::{Caps, GptCaps, ReadError, read_apm, read_gpt_probing, read_mbr};
-use diskkit::source::{self, ByteSource};
-use diskkit::{apm, gpt};
+use diskkit::source::ByteSource;
 
 /// The most partitions reported; more are dropped and a `truncated` note is added.
 pub const MAX_PARTITIONS: usize = 1024;
@@ -19,83 +19,7 @@ pub const MAX_PARTITIONS: usize = 1024;
 pub const MAX_CELL_CHARS: usize = 64;
 
 #[cfg(not(any(windows, unix)))]
-compile_error!(
-    "diskkit-cli reads by position and supports only Windows (seek_read) and Unix (read_at) targets"
-);
-
-/// A file opened read-only and read by position. Nothing here writes, seeks a shared cursor or opens another file.
-#[derive(Debug)]
-pub struct FileSource {
-    file: File,
-    len: u64,
-}
-
-impl FileSource {
-    /// Open `path` for reading only.
-    ///
-    /// # Errors
-    /// Any I/O error, and an error of kind `Other` when the path is not a regular file (a directory, a device).
-    pub fn open(path: &str) -> std::io::Result<Self> {
-        // `metadata` follows symlinks and does not open the path, so a FIFO or device is refused before `open`.
-        if !std::fs::metadata(path)?.is_file() {
-            return Err(std::io::Error::other("not a regular file"));
-        }
-        let mut options = OpenOptions::new();
-        options.read(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE: never block a running host.
-            options.share_mode(7);
-        }
-        let file = options.open(path)?;
-        let meta = file.metadata()?;
-        if !meta.is_file() {
-            return Err(std::io::Error::other("not a regular file"));
-        }
-        Ok(Self {
-            file,
-            len: meta.len(),
-        })
-    }
-
-    fn read_some(&self, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
-        #[cfg(windows)]
-        {
-            std::os::windows::fs::FileExt::seek_read(&self.file, buf, offset)
-        }
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::FileExt::read_at(&self.file, buf, offset)
-        }
-    }
-}
-
-impl ByteSource for FileSource {
-    fn len(&self) -> u64 {
-        self.len
-    }
-
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), source::Error> {
-        let want = buf.len() as u64;
-        let out = source::Error::OutOfRange { offset, len: want };
-        let end = offset.checked_add(want).ok_or(out)?;
-        if end > self.len {
-            return Err(out);
-        }
-        let mut done = 0usize;
-        while done < buf.len() {
-            match self.read_some(&mut buf[done..], offset + done as u64) {
-                // The file shrank under us.
-                Ok(0) => return Err(source::Error::Source),
-                Ok(n) => done += n,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => return Err(source::Error::Source),
-            }
-        }
-        Ok(())
-    }
-}
+compile_error!("diskkit-cli reads by position and supports only Windows and Unix targets");
 
 /// The caps [`inspect`] passes to the readers.
 #[derive(Clone, Copy, Debug, Default)]
@@ -113,7 +37,7 @@ pub struct Part {
     pub offset: u64,
     /// Length in bytes.
     pub len: u64,
-    /// GPT type GUID text, MBR OS type in hex, or the APM type string; `None` for an MBR logical partition.
+    /// GPT type GUID text, MBR OS type in hex, or the APM type string.
     pub kind: Option<String>,
     /// GPT name (UTF-16, lossy) or APM name; `None` for MBR.
     pub name: Option<String>,
@@ -446,17 +370,16 @@ fn fill_mbr<S: ByteSource + ?Sized>(
             name: None,
         });
     }
-    // The reader gives logical partitions as byte ranges only; their type bytes are not exposed.
-    if !table.logicals.is_empty() {
-        report
-            .notes
-            .push("logical partition types are not exposed by the reader; type is null".into());
-    }
-    for r in table.logicals.iter().take(MAX_PARTITIONS + 1) {
+    for (r, os_type) in table
+        .logicals
+        .iter()
+        .zip(&table.logical_types)
+        .take(MAX_PARTITIONS + 1)
+    {
         report.partitions.push(Part {
             offset: r.offset,
             len: r.len,
-            kind: None,
+            kind: Some(format!("{os_type:02x}")),
             name: None,
         });
     }
@@ -476,29 +399,18 @@ fn fill_apm<S: ByteSource + ?Sized>(
             .notes
             .push(format!("block 0 is not a Driver Descriptor Record: {e}"));
     }
-    // `ApmTable` holds byte ranges only. The names and type strings come from re-reading the map blocks, which
-    // `read_apm` already checked against the cap and the source length.
-    let mut ranges = table.partitions.iter();
-    let mut buf = [0u8; 512];
-    for block in 1..=u64::from(table.map_blocks) {
-        source.read_at(block * 512, &mut buf)?;
-        let entry = apm::Entry::parse(&buf)?;
-        if entry.is_free() {
-            continue;
-        }
-        let Some(range) = ranges.next() else {
-            report.notes.push("map changed while reading".into());
-            break;
-        };
+    for (range, label) in table
+        .partitions
+        .iter()
+        .zip(&table.labels)
+        .take(MAX_PARTITIONS + 1)
+    {
         report.partitions.push(Part {
             offset: range.offset,
             len: range.len,
-            kind: Some(lossy(entry.type_name())),
-            name: Some(lossy(entry.name())),
+            kind: Some(lossy(label.type_name())),
+            name: Some(lossy(label.name())),
         });
-        if report.partitions.len() > MAX_PARTITIONS {
-            break;
-        }
     }
     Ok(())
 }

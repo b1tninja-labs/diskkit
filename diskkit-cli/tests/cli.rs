@@ -156,6 +156,28 @@ fn mbr_json_and_exit_zero() {
 }
 
 #[test]
+fn logical_partitions_report_their_type() {
+    let mut img = mbr_image();
+    // A second primary record: extended (0x05), sectors 32..48, whose one EBR holds a 0x82 partition at +2.
+    put(&mut img, 446 + 16 + 4, &[0x05]);
+    put(&mut img, 446 + 16 + 8, &32u32.to_le_bytes());
+    put(&mut img, 446 + 16 + 12, &16u32.to_le_bytes());
+    let ebr = 32 * 512;
+    put(&mut img, ebr + 446 + 4, &[0x82]);
+    put(&mut img, ebr + 446 + 8, &2u32.to_le_bytes());
+    put(&mut img, ebr + 446 + 12, &4u32.to_le_bytes());
+    put(&mut img, ebr + 510, &[0x55, 0xAA]);
+    let d = Dir::new("logical");
+    let p = d.write("l.img", &img);
+    let (code, text) = json(&p);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(
+        text,
+        "{\"kind\":\"mbr\",\"block_size\":512,\"disk_bytes\":32768,\"partitions\":[{\"index\":0,\"offset\":4096,\"len\":8192,\"type\":\"83\",\"name\":null},{\"index\":1,\"offset\":16384,\"len\":8192,\"type\":\"05\",\"name\":null},{\"index\":2,\"offset\":17408,\"len\":2048,\"type\":\"82\",\"name\":null}],\"gpt\":null,\"notes\":[]}\n"
+    );
+}
+
+#[test]
 fn gpt_json_and_exit_zero() {
     let d = Dir::new("gpt");
     let p = d.write("g.img", &gpt_image());

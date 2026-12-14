@@ -53,7 +53,7 @@ fact `docs/sources.md` lists as unverified.
 | [open] | `apm.blocksize`: 512-byte logical blocks versus sbBlkSize: the reconciliation is **unverified**; until read, the reader refuses a map whose block size is not 512 (M2) **Built 2026-12-04 (`src/apm.rs`), kept [open]: big-endian in `be16/be32`, unverified; 512-byte blocks only.** | TN1189; docs/sources.md | `apm::non_512_block_size_is_unsupported` |
 | [open] | `probe.kind`: a probe says what a source starts with: GPT (protective MBR plus `EFI PART` at LBA 1), MBR, APM, or none; GPT wins over MBR when the protective record is present; hybrid MBRs are reported as unsupported, not guessed (M2) **Built 2026-12-04 (`probe::probe_kind`; hybrid and protective-without-GPT are reported), kept [open]: inherits the unverified byte orders; APM is never detected from block 0.** | UEFI 2.10 5.2.3; docs/sources.md | `probe::gpt_before_mbr` ; `probe::apm_detected` ; `probe::unknown_source_is_none` |
 | [open] | `part.slice`: a partition is a `Slice` of the disk from StartingLBA to EndingLBA inclusive (GPT), from StartingLBA for SizeInLBA (MBR), from pmPyPartStart for pmPartBlkCnt (APM); each is range-checked against the source (M2) **Built 2026-12-04 as byte-range arithmetic only (`part::ByteRange`, no `Slice`), kept [open]: the `Slice` type waits for decision 1; inherits unverified byte orders; the APM block unit is the caller's.** | UEFI 2.10 5.2.1, 5.3.3; Devices-121 | `part::gpt_slice_inclusive_end` ; `part::mbr_slice_uses_size` ; `part::apm_slice_uses_block_count` |
-| [open] | `part.file`: `FileSource`: positioned reads on a file behind a `std` feature. **Blocked on owner decision 3 (PLAN.md)** (later) | PLAN.md decision 3 | `part::file_source_reads_at_offsets` |
+| [ok] | `part.file`: `FileSource`: positioned, read-only reads on a regular file behind the `std` feature (off by default; Windows and Unix; no `unsafe`, no dependencies). Built 2026-12-13 in `src/file.rs` (D3). The test needs `cargo test --features std` and is reported ignored without it; run on Windows and on Linux (WSL), mutation-checked on Windows (later) | PLAN.md decision 3 | `part::file_source_reads_at_offsets` |
 | [open] | `vhdx.consumer`: the adapter that exposes a `vhdkit` image as a `ByteSource`, behind a feature, so `vhdkit` does not depend on `diskkit`. **Blocked on owner decision 1** (M5) | PLAN.md ladder M5; vhdkit ROADMAP D4, D5 | `core::vhdkit_adapter_reads_a_vhdx_as_bytes` |
 
 ## Open owner decisions
@@ -62,7 +62,8 @@ fact `docs/sources.md` lists as unverified.
   it without waiting: it lives in `diskkit` (PLAN.md's recommendation), with a `vhdkit` adapter behind a feature still to
   build (`vhdx.consumer`). The owner may reverse it.
 - **D2 (PLAN.md decision 2), whether `wimkit` is built.** Not a `diskkit` row.
-- **D3 (PLAN.md decision 3), where `FileSource` lives.** Recommendation: `diskkit` behind a `std` feature (row `part.file`).
+- **D3 (PLAN.md decision 3), where `FileSource` lives. Settled 2026-12-13 by its own recommendation:** in `diskkit`, behind a
+  `std` feature that is off by default (row `part.file`). The owner may reverse it.
 - **D4 (PLAN.md decision 4), registration** in `projecthub` and `PORTFOLIO.md`: the coordinator's step, not done here.
 - **D5, import the UEFI Specification and Apple's Inside Macintosh: Devices into the corpus**, so the rows stop resting on a
   web reading. Without it the byte-order and CRC rows stay blocked or rest on a fixture.

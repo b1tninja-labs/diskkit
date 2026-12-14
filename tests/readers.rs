@@ -931,3 +931,118 @@ mod gpt_reads {
         assert!(read_gpt_probing(&[][..], GptCaps::default()).is_err());
     }
 }
+
+/// The logical partition types and APM strings the readers carry (`MbrTable::logical_types`, `ApmTable::labels`).
+mod labels {
+    use super::{apm_image, be_entry, mbr_image};
+    use diskkit::part::ByteRange;
+    use diskkit::readers::{Caps, read_apm, read_mbr};
+
+    #[test]
+    fn logical_types_run_parallel_to_logicals() {
+        // The hand-built chain: types 0x83, 0x83 and 0x07 in the three EBRs.
+        let img = mbr_image(true);
+        let t = read_mbr(&img[..], Caps::default()).unwrap();
+        assert_eq!(t.logical_types, [0x83, 0x83, 0x07]);
+        assert_eq!(t.logicals.len(), t.logical_types.len());
+        let t = read_mbr(&mbr_image(false)[..], Caps::default()).unwrap();
+        assert_eq!(t.logical_types.len(), 0);
+    }
+
+    #[test]
+    fn apm_labels_run_parallel_to_partitions() {
+        let mut img = apm_image();
+        let t = read_apm(&img[..], Caps::default()).unwrap();
+        let got: Vec<_> = t.labels.iter().map(|l| (l.name(), l.type_name())).collect();
+        // `Apple_Free` is skipped in both vectors.
+        assert_eq!(
+            got,
+            [
+                (&b"Apple"[..], &b"Apple_partition_map"[..]),
+                (&b"Main"[..], &b"Apple_HFS"[..])
+            ]
+        );
+        assert_eq!(t.labels.len(), t.partitions.len());
+
+        // A free entry in the middle does not shift the labels, and a name filling all 32 bytes is kept whole.
+        let long = "abcdefghijklmnopqrstuvwxyz012345";
+        img[2 * 512..4 * 512].fill(0);
+        be_entry(&mut img, 2, 3, 24, 40, "gap", "Apple_Free");
+        be_entry(&mut img, 3, 3, 4, 20, long, "Apple_HFS");
+        let t = read_apm(&img[..], Caps::default()).unwrap();
+        assert_eq!(t.labels.len(), 2);
+        assert_eq!(t.labels[1].name(), long.as_bytes());
+        assert_eq!(t.labels[1].part_name, long.as_bytes());
+        assert_eq!(t.labels[1].type_name(), b"Apple_HFS");
+    }
+
+    /// Bytes 440..512 of the only non-zero sectors of an 8 MiB image partitioned by `sfdisk` (util-linux 2.42.4, Arch
+    /// Linux under WSL, 2026-12-13); every other byte of the image was zero. It was a plain file, made with
+    /// `truncate -s 8M disk.img` and this script on `sfdisk --no-reread --no-tell-kernel disk.img`:
+    ///
+    /// ```text
+    /// label: dos
+    /// label-id: 0x1234abcd
+    /// unit: sectors
+    /// start=2048, size=2048, type=83
+    /// start=4096, size=12288, type=f
+    /// start=6144, size=2048, type=83
+    /// start=10240, size=2048, type=82
+    /// start=14336, size=1024, type=7
+    /// ```
+    const SFDISK_SECTORS: [(usize, &str); 4] = [
+        (
+            0,
+            "cdab34120000002021008341010000080000000800000041\
+             02000f050401001000000030000000000000000000000000\
+             0000000000000000000000000000000000000000000055aa",
+        ),
+        (
+            4096,
+            "000000000000006122008382020000080000000800000082\
+             030005c30300001000000010000000000000000000000000\
+             0000000000000000000000000000000000000000000055aa",
+        ),
+        (
+            8192,
+            "00000000000000a2230082c30300000800000008000000c3\
+             040005f3330000200000000c000000000000000000000000\
+             0000000000000000000000000000000000000000000055aa",
+        ),
+        (
+            12288,
+            "00000000000000e3240007f3330000080000000400000000\
+             000000000000000000000000000000000000000000000000\
+             0000000000000000000000000000000000000000000055aa",
+        ),
+    ];
+
+    #[test]
+    fn sfdisk_written_logical_partitions() {
+        let mut img = vec![0u8; 16384 * 512];
+        for (lba, hex) in SFDISK_SECTORS {
+            assert_eq!(hex.len(), 2 * 72, "sector {lba}");
+            for i in 0..72 {
+                img[lba * 512 + 440 + i] = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap();
+            }
+        }
+        let t = read_mbr(&img[..], Caps::default()).unwrap();
+        // What `sfdisk -d` printed for the same image.
+        assert_eq!(t.disk_signature, 0x1234_abcd_u32.to_le_bytes());
+        let at = |start: u64, size: u64| ByteRange {
+            offset: start * 512,
+            len: size * 512,
+        };
+        let primaries: Vec<_> = t
+            .primaries
+            .iter()
+            .map(|p| (p.range, p.entry.record.os_type))
+            .collect();
+        assert_eq!(primaries, [(at(2048, 2048), 0x83), (at(4096, 12288), 0x0f)]);
+        assert_eq!(
+            t.logicals,
+            [at(6144, 2048), at(10240, 2048), at(14336, 1024)]
+        );
+        assert_eq!(t.logical_types, [0x83, 0x82, 0x07]);
+    }
+}

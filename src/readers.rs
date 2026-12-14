@@ -143,6 +143,9 @@ pub struct MbrTable {
     pub primaries: Vec<PrimaryPartition>,
     /// The logical partitions of every extended partition, in chain order; never more than [`Caps::max_links`].
     pub logicals: Vec<ByteRange>,
+    /// The `OSType` of each logical partition (record 1 of its EBR): same length and order as
+    /// [`logicals`](Self::logicals).
+    pub logical_types: Vec<u8>,
 }
 
 /// Read and validate the MBR of `source`, and walk its extended partitions.
@@ -150,7 +153,8 @@ pub struct MbrTable {
 /// Block 0 is read into a 512-byte stack array and checked against `source.len() / 512` blocks. Each primary record whose
 /// `OSType` is an extended type starts an [`mbr::ExtendedWalker`]; its EBRs are read one sector at a time. The walker is
 /// given the EBR budget still left in [`Caps::max_links`], so the sum over all extended partitions is bounded and the
-/// `logicals` vector can never hold more than that many entries: its growth is paid for by sectors actually read.
+/// `logicals` and `logical_types` vectors can never hold more than that many entries: their growth is paid for by
+/// sectors actually read.
 ///
 /// # Errors
 /// [`ReadError::Source`] when a read fails (including a source that lies about its length), [`ReadError::Mbr`],
@@ -172,6 +176,7 @@ pub fn read_mbr<S: ByteSource + ?Sized>(source: &S, caps: Caps) -> Result<MbrTab
     }
 
     let mut logicals = Vec::new();
+    let mut logical_types = Vec::new();
     let mut links_left = caps.max_links;
     for ext in validated
         .partitions()
@@ -188,6 +193,7 @@ pub fn read_mbr<S: ByteSource + ?Sized>(source: &S, caps: Caps) -> Result<MbrTab
                 logicals.push(ByteRange::from_blocks(
                     l.start, l.size, BLOCK_SIZE, disk_len,
                 )?);
+                logical_types.push(l.os_type);
             }
         }
     }
@@ -195,6 +201,7 @@ pub fn read_mbr<S: ByteSource + ?Sized>(source: &S, caps: Caps) -> Result<MbrTab
         disk_signature: sector.disk_signature,
         primaries,
         logicals,
+        logical_types,
     })
 }
 
@@ -209,6 +216,33 @@ pub struct DdmReport {
     pub drvr_count: u16,
 }
 
+/// The name and type strings of one partition map entry, as the raw 32-byte fields (`pmPartName`, `pmParType`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ApmLabel {
+    /// `pmPartName`, all 32 bytes.
+    pub part_name: [u8; 32],
+    /// `pmParType`, all 32 bytes.
+    pub par_type: [u8; 32],
+}
+
+impl ApmLabel {
+    /// The name up to the first NUL. The bytes are not checked to be any character set.
+    #[must_use]
+    pub fn name(&self) -> &[u8] {
+        up_to_nul(&self.part_name)
+    }
+
+    /// The type string (for example `Apple_HFS`) up to the first NUL.
+    #[must_use]
+    pub fn type_name(&self) -> &[u8] {
+        up_to_nul(&self.par_type)
+    }
+}
+
+fn up_to_nul(field: &[u8]) -> &[u8] {
+    field.split(|&b| b == 0).next().unwrap_or_default()
+}
+
 /// A partition map read through a source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApmTable {
@@ -218,6 +252,8 @@ pub struct ApmTable {
     pub map_blocks: u32,
     /// Every non-`Apple_Free` entry as a byte range, in map order, with a block size of 512.
     pub partitions: Vec<ByteRange>,
+    /// The name and type of each partition: same length and order as [`partitions`](Self::partitions).
+    pub labels: Vec<ApmLabel>,
 }
 
 /// Read the Apple Partition Map of `source`: block 0 (reported), then block 1 onward.
@@ -225,9 +261,9 @@ pub struct ApmTable {
 /// The first entry (block 1) is parsed, and its `pmMapBlkCnt` is checked against `caps.max_apm_blocks` and against
 /// `source.len()` (blocks 1 through `pmMapBlkCnt` must lie inside the source) before any other block is read. The other
 /// entries are read one block at a time, each required to repeat the first entry's `pmMapBlkCnt` (the check
-/// [`apm::Map::partitions`] makes on a whole buffer; a whole buffer is never built here). The output `Vec` is created
-/// with capacity `pmMapBlkCnt`, only after that count has passed both checks, so it is at most `caps.max_apm_blocks`
-/// entries of 16 bytes.
+/// [`apm::Map::partitions`] makes on a whole buffer; a whole buffer is never built here). The two output `Vec`s are
+/// created with capacity `pmMapBlkCnt`, only after that count has passed both checks, so each is at most
+/// `caps.max_apm_blocks` entries (16 bytes of range, 64 bytes of name and type).
 ///
 /// # Errors
 /// [`ReadError::Apm`] (`ZeroMapSize`, `MapTooLarge`, `Truncated` when the map does not fit the source,
@@ -262,6 +298,7 @@ pub fn read_apm<S: ByteSource + ?Sized>(source: &S, caps: Caps) -> Result<ApmTab
 
     let capacity = usize::try_from(count).map_err(|_| apm::Error::Truncated)?;
     let mut partitions = Vec::with_capacity(capacity);
+    let mut labels = Vec::with_capacity(capacity);
     for i in 0..u64::from(count) {
         if i > 0 {
             read_block(source, 1 + i, &mut buf)?;
@@ -272,12 +309,17 @@ pub fn read_apm<S: ByteSource + ?Sized>(source: &S, caps: Caps) -> Result<ApmTab
         }
         if !entry.is_free() {
             partitions.push(ByteRange::from_apm(&entry, BLOCK_SIZE, disk_len)?);
+            labels.push(ApmLabel {
+                part_name: *entry.part_name,
+                par_type: *entry.par_type,
+            });
         }
     }
     Ok(ApmTable {
         ddm,
         map_blocks: count,
         partitions,
+        labels,
     })
 }
 

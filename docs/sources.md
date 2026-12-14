@@ -332,6 +332,9 @@ software or a third-party writer has been read**. The old-style exception rests 
 whose map is at another stride they find no map, and on an old-style map they give the driver entries at numbers
 divisible by 4 a quarter of their size.
 
+Closed the same day: `readers::read_apm` and `probe::apm_first_entry` now use `apm::Layout`, with a 512-byte device block when
+block 0 has no `$4552`.
+
 ## 4096-byte logical blocks, from a tool-written disk (2026-12-13)
 
 The UEFI pages read give no worked 4096-byte image, so one was made with util-linux 2.42.4 `sfdisk --sector-size 4096`

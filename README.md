@@ -37,6 +37,9 @@ Partition Map with `read_apm`. `diskkit::probe::probe_kind` says which of the th
 length read from an image is checked against a cap and the source length before anything is read or allocated; the caps
 are in `Caps` and `GptCaps`.
 
+The `std` feature (off by default) adds `diskkit::file::FileSource`, read-only positioned reads on a regular file, on
+Windows and Unix.
+
 Command-line front ends live in separate crates, so this one keeps no I/O: `diskkit-cli/` (`diskkit-cli inspect <image>` lists the partitions of a raw image as a table or one line of JSON) and `diskkit-vhdx-cli/` (the same for a `.vhdx`, through `vhdkit`, which must sit next to this repository). See `docs/cli.md`.
 
 ## Develop

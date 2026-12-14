@@ -43,7 +43,7 @@ One line, one object, fields in this order, then a newline:
 | Field | Type | Meaning |
 |---|---|---|
 | `kind` | `"gpt"`, `"mbr"`, `"apm"` or `"none"` | what was read |
-| `block_size` | `512`, `4096` or `null` | logical block size: GPT as probed, MBR and APM always 512 (the readers' rule), `null` for `none` |
+| `block_size` | a number or `null` | logical block size: GPT as probed, MBR 512, APM the map's block size, `null` for `none` |
 | `disk_bytes` | number | length of the file (of the virtual disk for `diskkit-vhdx`) |
 | `partitions` | array | see below; at most 1024 |
 | `gpt` | object or `null` | GPT only: `used` is `"primary"`, `"backup_only"` or `"primary_only"` (which copy the reader chose); `agree` is `true` or `false` when both copies were valid and `null` otherwise |
@@ -104,10 +104,9 @@ container format; that is the second binary.
 
 ### Byte-order caveats (`docs/sources.md`)
 
-- **APM byte order is not stated on any Apple page read.** The parsers assume big-endian, an assumption
-  no source confirms, and the row stays `[open]`. `block_size` is reported as 512 and the 512-byte block rule is the crate's
-  decision, not a verified fact for non-512 devices ("APM block unit on a non-512 device", unverified). A `kind` of
-  `apm` therefore means "bytes that parse under that assumption", and offsets and lengths follow the same assumption.
+- **APM byte order (big-endian) and block unit** come from Apple's `IOApplePartitionScheme` source
+  (`docs/sources.md`). No Apple-written image has been read. A file has no device block size, so 512 is assumed when
+  block 0 has no `$4552`.
 - **MBR LBA byte order** comes from util-linux code, not a specification.
 - GPT integer byte order (little-endian) and the CRC-32 variant are corroborated by one real Windows-written image
   (`docs/sources.md`, "Real-image check"), not by the specification text.

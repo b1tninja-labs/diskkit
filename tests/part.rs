@@ -1,8 +1,7 @@
 //! Partitions as slices and `FileSource` (`part.*`, M2 and later).
 //! The `part.slice` tests cover the byte-range arithmetic and the `Slice` of the disk built from it. Every image
-//! is hand-built from `docs/sources.md` and parsed by the public parsers (GPT and MBR little-endian, APM big-endian: the
-//! unverified assumptions the parser tests already pin). The `part.file` stub stays `#[ignore]`d with its ROADMAP.md row
-//! id and is filled in when the row is built.
+//! is hand-built from `docs/sources.md` and parsed by the public parsers (GPT and MBR little-endian, APM big-endian, as
+//! `docs/sources.md` records). The `part.file` test needs the `std` feature.
 
 use diskkit::ByteSource;
 use diskkit::apm;

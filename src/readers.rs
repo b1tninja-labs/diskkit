@@ -1,13 +1,13 @@
 //! Readers that pull their own bytes from a [`ByteSource`] with hostile-input discipline (`core.hostile`, `part.slice`).
 //!
-//! [`read_mbr`] and [`read_apm`] take the caller's source and read exactly the sectors they need, one 512-byte block at
-//! a time into a stack array. Nothing the image says sizes an allocation or a loop before it has been checked: the number
+//! [`read_mbr`] and [`read_apm`] take the caller's source and read exactly the sectors they need, 512 bytes at a time
+//! into a stack array. Nothing the image says sizes an allocation or a loop before it has been checked: the number
 //! of logical partitions is bounded by [`Caps::max_links`], the number of map blocks by [`Caps::max_apm_blocks`] and by
 //! the source length, and every offset is computed with checked arithmetic (a failed or out-of-range read is an error,
 //! never a retry). A source whose `len` lies gets an error from the first read it cannot serve.
 //!
 //! Layout facts come from `docs/sources.md` through the parsers in [`mbr`] and [`apm`]; this module adds none. The MBR
-//! and APM byte orders carry the caveats recorded there (MBR from util-linux code, APM an unverified assumption).
+//! byte order carries the caveat recorded there (util-linux code, not a specification).
 
 use crate::part::{self, ByteRange};
 use crate::probe::{self, BlockSize};
@@ -15,7 +15,7 @@ use crate::source::{self, ByteSource};
 use crate::{apm, gpt, mbr};
 use core::fmt;
 
-/// Block size both readers use: 512 bytes (`mbr::SECTOR_LEN`, `apm::BLOCK_SIZE`).
+/// The MBR block size, and the device block size [`read_apm`] assumes when block 0 has no `$4552`: 512 bytes.
 pub const BLOCK_SIZE: u64 = 512;
 
 /// Default for [`Caps::max_links`]: at most 128 EBRs are read in total. **An owner-tunable default**, not a figure from
@@ -250,7 +250,9 @@ pub struct ApmTable {
     pub ddm: Result<DdmReport, apm::Error>,
     /// The map size in blocks, as the first entry announced it (checked against the cap and the source).
     pub map_blocks: u32,
-    /// Every non-`Apple_Free` entry as a byte range, in map order, with a block size of 512.
+    /// The map block size in bytes ([`apm::Layout::block_size`]).
+    pub block_size: u32,
+    /// Every non-`Apple_Free` entry as a byte range, in map order.
     pub partitions: Vec<ByteRange>,
     /// The name and type of each partition: same length and order as [`partitions`](Self::partitions).
     pub labels: Vec<ApmLabel>,
@@ -258,12 +260,14 @@ pub struct ApmTable {
 
 /// Read the Apple Partition Map of `source`: block 0 (reported), then block 1 onward.
 ///
-/// The first entry (block 1) is parsed, and its `pmMapBlkCnt` is checked against `caps.max_apm_blocks` and against
-/// `source.len()` (blocks 1 through `pmMapBlkCnt` must lie inside the source) before any other block is read. The other
+/// The map block size comes from [`apm::Layout::detect`] on block 0 and the bytes at offset 512, with a device block of
+/// 512 bytes when block 0 has no `$4552`. The first entry (block 1) is parsed, and its `pmMapBlkCnt` is checked against `caps.max_apm_blocks` and against
+/// `source.len()` (blocks 1 through `pmMapBlkCnt` must lie inside the source) before any other entry is read. The other
 /// entries are read one block at a time, each required to repeat the first entry's `pmMapBlkCnt` (the check
 /// [`apm::Map::partitions`] makes on a whole buffer; a whole buffer is never built here). The two output `Vec`s are
 /// created with capacity `pmMapBlkCnt`, only after that count has passed both checks, so each is at most
 /// `caps.max_apm_blocks` entries (16 bytes of range, 64 bytes of name and type).
+/// Each partition's unit is [`apm::Layout::partition_block_size`].
 ///
 /// # Errors
 /// [`ReadError::Apm`] (`ZeroMapSize`, `MapTooLarge`, `Truncated` when the map does not fit the source,
@@ -278,7 +282,17 @@ pub fn read_apm<S: ByteSource + ?Sized>(source: &S, caps: Caps) -> Result<ApmTab
         drvr_count: d.drvr_count,
     });
 
-    read_block(source, 1, &mut buf)?;
+    let mut at_512 = [0u8; 512];
+    read_block(source, 1, &mut at_512)?;
+    let layout = apm::Layout::detect(&buf, &at_512, 512)?;
+    let stride = u64::from(layout.block_size());
+
+    // The usual stride is 512, where the first entry is already in hand.
+    if stride == BLOCK_SIZE {
+        buf = at_512;
+    } else {
+        source.read_at(stride, &mut buf)?;
+    }
     let first = apm::Entry::parse(&buf)?;
     let count = first.map_blk_cnt;
     if count == 0 {
@@ -290,7 +304,7 @@ pub fn read_apm<S: ByteSource + ?Sized>(source: &S, caps: Caps) -> Result<ApmTab
     // Blocks 1..=count must lie inside the source.
     let map_end = u64::from(count)
         .checked_add(1)
-        .and_then(|b| b.checked_mul(BLOCK_SIZE))
+        .and_then(|b| b.checked_mul(stride))
         .ok_or(apm::Error::Truncated)?;
     if map_end > disk_len {
         return Err(apm::Error::Truncated.into());
@@ -301,14 +315,18 @@ pub fn read_apm<S: ByteSource + ?Sized>(source: &S, caps: Caps) -> Result<ApmTab
     let mut labels = Vec::with_capacity(capacity);
     for i in 0..u64::from(count) {
         if i > 0 {
-            read_block(source, 1 + i, &mut buf)?;
+            // `(1 + i) * stride` is below `map_end`, which was checked above.
+            source.read_at((1 + i) * stride, &mut buf)?;
         }
         let entry = apm::Entry::parse(&buf)?;
         if entry.map_blk_cnt != count {
             return Err(apm::Error::MapSizeMismatch.into());
         }
         if !entry.is_free() {
-            partitions.push(ByteRange::from_apm(&entry, BLOCK_SIZE, disk_len)?);
+            // `i < count`, a `u32`, so the 1-based number fits.
+            let number = u32::try_from(i + 1).map_err(|_| apm::Error::Truncated)?;
+            let unit = u64::from(layout.partition_block_size(number, &entry));
+            partitions.push(ByteRange::from_apm(&entry, unit, disk_len)?);
             labels.push(ApmLabel {
                 part_name: *entry.part_name,
                 par_type: *entry.par_type,
@@ -318,6 +336,7 @@ pub fn read_apm<S: ByteSource + ?Sized>(source: &S, caps: Caps) -> Result<ApmTab
     Ok(ApmTable {
         ddm,
         map_blocks: count,
+        block_size: layout.block_size(),
         partitions,
         labels,
     })
@@ -499,7 +518,8 @@ pub fn read_gpt<S: ByteSource + ?Sized>(
 
 /// Learn the block size with [`probe::probe_block_size`] (512 then 4096, from the first 8192 bytes, or fewer if the
 /// source is shorter), then [`read_gpt`]. A source whose first blocks hold no parsable GPT header is
-/// `ReadError::Gpt(NoValidGpt)`. The probe does not check CRCs, so a stale header still selects its size.
+/// `ReadError::Gpt(NoValidGpt)`. The probe prefers a header whose CRC passes and falls back to one that only parses
+/// ([`probe::probe_block`]).
 ///
 /// # Errors
 /// As [`read_gpt`], and [`ReadError::Source`] when the prefix cannot be read.

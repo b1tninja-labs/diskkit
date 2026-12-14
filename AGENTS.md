@@ -1,17 +1,17 @@
 # Instructions for coding agents
 
-`diskkit` is a Rust library crate (edition 2024, MSRV 1.85): a sans-I/O disk layer. It will hold the `ByteSource`
+`diskkit` is a Rust library crate (edition 2024, MSRV 1.85): a sans-I/O disk layer. It holds the `ByteSource`
 trait, `Slice`, partition-table readers (MBR, GPT, Apple Partition Map) and a probe, between a container (`vhdkit`) and
 a file-system reader (`ntfskit`, planned). `PLAN.md` is the stack and the owner decisions, `ROADMAP.md` the obligation
 matrix, `docs/sources.md` the specification spine and what is unverified. This file takes precedence over
 `D:\code\AGENTS.md` for work in this project. Read `docs/layout.md` before adding modules. It is not registered in
 `PORTFOLIO.md` or `projecthub`; the coordinator does that.
 
-**State (2026-12-04): M0 is done and most of M1 and M2 is built.** `ByteSource` and `Slice` live in `src/source.rs`
+**State (2026-12-13): M0 to M2 are built; `vhdx.consumer` is the only `[open]` row.** `ByteSource` and `Slice` live in `src/source.rs`
 (`PLAN.md` decision 1 settled by default, reversible). Built: `Guid`, GPT attributes, header, entries and overlap; MBR
-with extended partitions; APM Driver Descriptor Record, entries and map; the probe; partition byte ranges; readers over `ByteSource` for MBR, APM and GPT (`src/readers.rs`). GPT byte order and the CRC-32 variant are
-settled by a real Windows-written disk (`docs/sources.md`, Real-image check; test gated on `DISKKIT_REAL_GPT_DIR`). APM
-rows stay `[open]` because their byte order is unverified.
+with extended partitions; APM Driver Descriptor Record, entries and map; the probe; partition byte ranges; readers over `ByteSource` for MBR, APM and GPT (`src/readers.rs`); `FileSource` behind `std`. GPT byte order and the CRC-32 variant are
+settled by a real Windows-written disk (`docs/sources.md`, Real-image check; test gated on `DISKKIT_REAL_GPT_DIR`). APM byte order
+and block unit come from Apple's `IOApplePartitionScheme` source; no Apple-written image has been read.
 
 ## Commands
 
@@ -35,7 +35,7 @@ registered the project. `cargo test` reports the `#[ignore]` stubs as ignored; t
 1. **No layout, field value or section number from memory.** None of the three specifications is in the corpus
    (`D:\reference`): the UEFI 2.10 GPT chapter and Apple's Inside Macintosh: Devices were read from the publishers' web
    pages (`docs/sources.md`). Cite the section in `docs/sources.md` in the same change as the row that uses it. A fact
-   listed there as unverified (APM byte order and block unit; 4096-byte GPT sectors) blocks the row that needs it until a source states it. `D:\code\partwire`
+   listed there as unverified blocks the row that needs it until a source states it. `D:\code\partwire`
    (the Python GPT reader) is a pointer, never the authority.
 2. **Sans-I/O and read-only.** The caller supplies bytes through `ByteSource`; the crate never opens a file, repairs a
    table or writes a sector. The one exception to "never opens a file" is `FileSource` (`src/file.rs`): a read-only
@@ -52,7 +52,8 @@ registered the project. `cargo test` reports the `#[ignore]` stubs as ignored; t
    hand-built from `docs/sources.md` (say so in the test) or comes from a real image the owner supplies.
 7. **A partition table never parses a file system, and a file system never parses a partition table** (`PLAN.md`).
    `diskkit` owns no container and no file system.
-8. **`publish = false` stays** until the owner decides to publish.
+8. **Publishing is the owner's step.** The crates are publishable (owner decision, 2026-12-05); never run `cargo publish`
+   or push a `v*` tag without the owner's say-so (`docs/publishing.md`).
 
 ## Rules
 

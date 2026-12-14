@@ -5,8 +5,8 @@
 //! [`crate::mbr`], [`crate::gpt`] and [`crate::apm`], so the caveats on their byte orders recorded there apply here too.
 //! Every function takes slices the caller already read; nothing here reads a source, and none panics on any input.
 //!
-//! APM is detected only from the partition map entry at block 1, never from block 0: the `sbSIGWord` value is
-//! unverified (`docs/sources.md`, row `apm.ddm`).
+//! APM is detected only from the partition map entry at block 1, never from block 0 alone. Block 0 says where that entry
+//! is ([`apm_first_entry`]).
 
 use crate::apm;
 use crate::gpt;
@@ -115,6 +115,16 @@ pub enum Kind {
     None,
 }
 
+/// The 512 bytes of the first partition map entry inside `prefix`, the first bytes of a disk: at block 1 of the map
+/// block size [`apm::Layout::detect`] gives, assuming a 512-byte device block when block 0 has no `$4552`. `None` when
+/// the layout is refused or the entry lies past the prefix (an 8192-byte prefix covers map blocks of up to 7680 bytes).
+#[must_use]
+pub fn apm_first_entry(prefix: &[u8]) -> Option<&[u8]> {
+    let layout = apm::Layout::detect(prefix, prefix.get(512..)?, 512).ok()?;
+    let at = usize::try_from(layout.block_size()).ok()?;
+    prefix.get(at..)?.get(..apm::BLOCK_SIZE)
+}
+
 /// Says what a source starts with. GPT wins over MBR: a 0xEE record is never reported as an MBR.
 ///
 /// Arguments, all slices the caller already read:
@@ -123,9 +133,9 @@ pub enum Kind {
 /// - `lba1`: logical block 1 **as a whole block** (512 or 4096 bytes, the logical block size the caller knows or got
 ///   from [`probe_block_size`]). It is handed to [`gpt::Header::parse`] with `read_lba` 1, which checks the reserved
 ///   bytes up to the end of the slice, so a short slice weakens that check. Pass `&[]` when it was not read.
-/// - `apm_block1`: the 512 bytes at byte offset 512, the Apple Partition Map's first entry (the map "always begins at
-///   physical block 1", in 512-byte blocks, `docs/sources.md`). For 512-byte logical blocks this is the same bytes as
-///   `lba1`; it is a separate argument because with 4096-byte blocks it is not. `None` means it was not read.
+/// - `apm_block1`: the Apple Partition Map's first entry, 512 bytes at block 1 of the map's own block size (use
+///   [`apm_first_entry`]). With 512-byte blocks this is the same bytes as `lba1`; it is a separate argument because it
+///   need not be. `None` means it was not read.
 ///
 /// Order: a 0xEE record makes the answer [`Kind::Gpt`] (valid header at LBA 1, also when the protective MBR is
 /// [`Protection::Malformed`]; use [`check_protective`] for the detail), [`Kind::Hybrid`] or

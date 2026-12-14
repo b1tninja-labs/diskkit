@@ -276,7 +276,7 @@ pub fn inspect<S: ByteSource + ?Sized>(source: &S, options: &Options) -> Report 
     }
     let prefix = &prefix[..n];
     let lba0 = prefix.get(..512).unwrap_or(&[]);
-    let apm_block1 = prefix.get(512..1024);
+    let apm_block1 = probe::apm_first_entry(prefix);
     let lba1 = match probe::probe_block_size(prefix) {
         Some(bs) => prefix.get(bs.bytes()..2 * bs.bytes()).unwrap_or(&[]),
         None => prefix.get(512..1024).unwrap_or(&[]),
@@ -393,7 +393,7 @@ fn fill_apm<S: ByteSource + ?Sized>(
 ) -> Result<(), ReadError> {
     let table = read_apm(source, caps)?;
     report.kind = "apm";
-    report.block_size = Some(512);
+    report.block_size = usize::try_from(table.block_size).ok();
     if let Err(e) = table.ddm {
         report
             .notes

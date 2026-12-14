@@ -102,9 +102,8 @@ impl ByteRange {
         Self::from_blocks(entry.start, entry.size, block_size, disk_len)
     }
 
-    /// An APM entry: `pmPyPartStart` for `pmPartBlkCnt` blocks. The block size is the caller's: the unit of the map
-    /// fields is 512 bytes by `apm::BLOCK_SIZE`, but how that reconciles with a larger device block is unverified in
-    /// `docs/sources.md`, so this does not assume it.
+    /// An APM entry: `pmPyPartStart` for `pmPartBlkCnt` blocks. The block size is the caller's, because it depends on the
+    /// map and on the entry's position in it ([`apm::Layout::partition_block_size`]).
     ///
     /// # Errors
     /// Those of [`ByteRange::from_blocks`].

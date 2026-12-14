@@ -1046,3 +1046,52 @@ mod labels {
         assert_eq!(t.logical_types, [0x83, 0x82, 0x07]);
     }
 }
+
+/// Maps whose block size is not 512 (`apm.blocksize`), hand-built from the rules in `docs/sources.md` (`IOKit` `scan`).
+mod apm_layout {
+    use super::{DISK_BLOCKS, be_entry};
+    use diskkit::part::ByteRange;
+    use diskkit::probe::{Kind, apm_first_entry, probe_kind};
+    use diskkit::readers::{Caps, read_apm};
+
+    fn block0(img: &mut [u8], blk_size: u16) {
+        img[0..2].copy_from_slice(&0x4552u16.to_be_bytes());
+        img[2..4].copy_from_slice(&blk_size.to_be_bytes());
+    }
+
+    fn range(offset: u64, len: u64) -> ByteRange {
+        ByteRange { offset, len }
+    }
+
+    #[test]
+    fn entries_and_partitions_count_in_sb_blk_size() {
+        let mut img = vec![0u8; DISK_BLOCKS * 512];
+        block0(&mut img, 2048);
+        // `be_entry` counts in 512, so block 4 * n is map block n at 2048.
+        be_entry(&mut img, 4, 2, 1, 2, "Apple", "Apple_partition_map");
+        be_entry(&mut img, 8, 2, 3, 4, "Main", "Apple_HFS");
+        let t = read_apm(&img[..], Caps::default()).unwrap();
+        assert_eq!(t.block_size, 2048);
+        assert_eq!(t.partitions, [range(2048, 4096), range(6144, 8192)]);
+
+        let first = apm_first_entry(&img).unwrap();
+        assert_eq!(probe_kind(&img[..512], &[], Some(first)), Kind::Apm);
+    }
+
+    #[test]
+    fn old_style_driver_entry_counts_in_2048() {
+        let mut img = vec![0u8; DISK_BLOCKS * 512];
+        block0(&mut img, 2048);
+        be_entry(&mut img, 1, 4, 1, 4, "Apple", "Apple_partition_map");
+        be_entry(&mut img, 2, 4, 8, 2, "Main", "Apple_HFS");
+        be_entry(&mut img, 3, 4, 10, 2, "", "Apple_Free");
+        be_entry(&mut img, 4, 4, 5, 1, "Macintosh", "Apple_Driver43");
+        let t = read_apm(&img[..], Caps::default()).unwrap();
+        assert_eq!(t.block_size, 512);
+        assert_eq!(
+            t.partitions,
+            [range(512, 2048), range(4096, 1024), range(10240, 2048)]
+        );
+        assert_eq!(apm_first_entry(&img).unwrap(), &img[512..1024]);
+    }
+}

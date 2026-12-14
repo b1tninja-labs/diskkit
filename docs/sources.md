@@ -265,3 +265,69 @@ What the real bytes settle:
 
 What it does not settle: 4096-byte logical sectors (the probe's 4096 case), the MBR (`mbr.*`) or APM byte order, hybrid MBRs,
 a GPT with entries beyond the first three, and the unused-entry and attribute-bit cases beyond the values present.
+
+## Apple Partition Map: byte order and block unit (2026-12-13)
+
+This section settles the two APM items listed as unverified above (byte order; block unit on a non-512 device). Where it
+and an earlier APM paragraph disagree, this one is current.
+
+### Read
+
+Apple's IOStorageFamily as published at `https://github.com/apple-oss-distributions/IOStorageFamily`, `main` at commit
+7edb88fbae296fb7c8ce2f64e115e116e566d51c (`IOStorageFamily-337.100.1`), fetched with WebFetch (a page read, nothing
+stored; the code came back as page text):
+
+- `https://raw.githubusercontent.com/apple-oss-distributions/IOStorageFamily/main/IOApplePartitionScheme.h`: the whole
+  file.
+- `https://raw.githubusercontent.com/apple-oss-distributions/IOStorageFamily/main/IOApplePartitionScheme.cpp`: the
+  functions `probe`, `scan`, `isPartitionCorrupt`, `isPartitionInvalid` and `instantiateMediaObject` only.
+- Inside Macintosh: Devices-125, `https://developer.apple.com/library/archive/documentation/mac/Devices/Devices-125.html`,
+  read again for the driver descriptors.
+
+### Facts
+
+- **Byte order is big-endian.** `scan` reads `sbSig`, `sbBlkSize`, `dpme_signature`, `dpme_map_entries` and
+  `dpme_pblocks` through `OSSwapBigToHostInt16` or `OSSwapBigToHostInt32`; `isPartitionInvalid` and
+  `instantiateMediaObject` do the same for `dpme_pblock_start`, `dpme_pblocks` and `dpme_flags`.
+- **Layouts.** The header's packed `Block0` is `sbSig`, `sbBlkSize`, `sbBlkCount`, `sbDevType`, `sbDevId`,
+  `sbDrvrData`, `sbDrvrCount`, `sbDrvrMap[8]` of (`ddBlock` 4, `ddSize` 2, `ddType` 2), `sbReserved[430]`: 512 bytes,
+  with the offsets derived above. `dpme` is signature 2, reserved 2, map entries 4, physical block start 4, block count
+  4, name 32, type 32, then the fields from offset 80 on: 512 bytes, again with the offsets derived above.
+  `BLOCK0_SIGNATURE` is 0x4552 (commented 'ER'), `DPME_SIGNATURE` 0x504D. The header comments `ddBlock` as counted in
+  `sbBlkSize` blocks and `ddSize` in 512-byte blocks.
+- **Block unit** (`scan`). The map block size starts as the media's preferred block size (the media's must be a multiple
+  of 512). If block 0 has the `sbSig` signature it becomes `sbBlkSize`. Entry `n`, from 1, is read at byte `n` times that
+  size, and `dpme_pblock_start` and `dpme_pblocks` are multiplied by it to get bytes.
+- **Old-style exception** (`scan`). If that size is 2048 and the 512 bytes at byte offset 512 carry `DPME_SIGNATURE`, the
+  size becomes 512. In such a map only, an entry whose number is divisible by 4 and whose type is `Apple_Driver`,
+  `Apple_Driver43`, `Apple_Driver43_CD`, `Apple_Driver_ATA`, `Apple_Driver_ATAPI` or `Apple_Patches` has its start and
+  count multiplied by 2048.
+- **Driver descriptors beyond eight.** Devices-125 declares one descriptor followed by `ddPad: ARRAY [0..242] OF
+  Integer`, "additional drivers, if any", and states no maximum; the IOKit header declares 8 and reserves the rest.
+  `IOApplePartitionScheme` does not read `sbDrvrCount` in the functions read. `apm::MAX_DRIVERS` stays at the room in the
+  record (61).
+
+### Where diskkit differs from IOKit, on purpose
+
+- diskkit accepts the older entry signature 0x5453 and requires a zero `pmSigPad` and the same `pmMapBlkCnt` in every
+  entry (Inside Macintosh). IOKit accepts only 0x504D, does not look at the pad, takes the count from the
+  `Apple_partition_map` entry (or the first entry) and requires such an entry to exist.
+- IOKit skips entries of zero size or starting past the end of the media, and clips one that runs past the end. diskkit
+  reports every non-free entry; `part::ByteRange` refuses a range past the source.
+- diskkit refuses a `sbBlkSize` that is zero or not a multiple of 512. That is diskkit's rule; `scan` makes no such check
+  on `sbBlkSize`.
+
+### Second check: a different reader
+
+Three images built by a scratch script (outside the repository) from the layouts above, with `sbBlkSize` 512, 2048 and
+4096 and entries one block apart, were read by util-linux 2.42.4 (`blkid -p`, `partx --show`, WSL `archlinux`). Each was
+reported as `PTTYPE="mac"` with the starts and sizes equal to the entry fields times `sbBlkSize`. This checks the byte
+order and the unit with an implementation that is not Apple's. No tool on that system writes an APM label (`parted`,
+`pdisk`, `mac-fdisk`, `hformat` and the ISO writers are absent; nothing was installed), so **no image made by Apple
+software or a third-party writer has been read**. The old-style exception rests on the IOKit source alone.
+
+### Not covered
+
+`readers::read_apm` and `probe::probe_kind` still assume a 512-byte map block: they do not call `apm::Layout`. On a disk
+whose map is at another stride they find no map, and on an old-style map they give the driver entries at numbers
+divisible by 4 a quarter of their size.

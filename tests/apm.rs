@@ -2,16 +2,17 @@
 //! Stubs for rows not built are `#[ignore]`d with their ROADMAP.md row id; they are filled in when the row is built,
 //! never deleted.
 //!
-//! Every image below is hand-built from `docs/sources.md` (derived offsets from Inside Macintosh: Devices-121 and
-//! Devices-126). Byte order is an unverified big-endian assumption, so these tests pin that assumption, not a fact.
+//! Every image below is hand-built from `docs/sources.md` (the `Block0` and `dpme` structures of Apple's
+//! `IOApplePartitionScheme.h`, big-endian, and the block-size rule of `IOApplePartitionScheme::scan`); no source gives a
+//! test vector.
 
-use diskkit::apm::{BLOCK_SIZE, Ddm, DriverDescriptor, Entry, Error, MAX_DRIVERS, Map};
+use diskkit::apm::{BLOCK_SIZE, Ddm, DriverDescriptor, Entry, Error, Layout, MAX_DRIVERS, Map};
+use diskkit::part::ByteRange;
 
 const CAP: u32 = 64;
 
 /// Builds block 0 by hand from `docs/sources.md` (no vector exists in any source): sbSig 0, sbBlkSize 2, sbBlkCount 4,
-/// sbDrvrCount 16, descriptors from 18 in 8-byte steps (ddBlock 4, ddSize 2, ddType 2). Big-endian is the unverified
-/// assumption of the crate.
+/// sbDrvrCount 16, descriptors from 18 in 8-byte steps (ddBlock 4, ddSize 2, ddType 2), big-endian.
 fn ddm_block(
     sig: u16,
     blk: u16,
@@ -236,13 +237,135 @@ fn free_entries_skipped() {
     assert_eq!(got[2].py_part_start, 1114);
 }
 
+/// Lays `entries` out `stride` bytes apart from byte `stride`, after the block 0 given.
+fn disk(block0: &[u8], stride: usize, entries: &[Vec<u8>]) -> Vec<u8> {
+    let mut d = vec![0u8; stride * (entries.len() + 1)];
+    d[..BLOCK_SIZE].copy_from_slice(block0);
+    for (i, e) in entries.iter().enumerate() {
+        let at = stride * (i + 1);
+        d[at..at + BLOCK_SIZE].copy_from_slice(e);
+    }
+    d
+}
+
 #[test]
-fn non_512_block_size_is_unsupported() {
+fn block_size_not_a_multiple_of_512_is_unsupported() {
     let v = map4();
-    for size in [0, 511, 513, 1024, 2048, 4096] {
+    for size in [0, 1, 511, 513, 768, 2047] {
         assert_eq!(Map::parse(&v, size, CAP).unwrap_err(), Error::Unsupported);
     }
     assert!(Map::parse(&v, 512, CAP).is_ok());
+    // The same from block 0: a bad sbBlkSize is not replaced by the device's size.
+    for sz in [0u16, 513] {
+        let b = ddm_block(0x4552, sz, 1, &[], 0);
+        assert_eq!(Layout::detect(&b, &[0; 2], 512), Err(Error::Unsupported));
+    }
+    let b = ddm_block(0x4552, 512, 1, &[], 0);
+    assert_eq!(
+        Layout::detect(&b[..511], &[0; 2], 512),
+        Err(Error::Truncated)
+    );
+    assert_eq!(Layout::detect(&b, &[0; 1], 512), Err(Error::Truncated));
+}
+
+#[test]
+fn map_block_size_comes_from_block_0() {
+    for bs in [512u16, 1024, 2048, 4096] {
+        let stride = usize::from(bs);
+        let entries = [
+            entry(0x504D, 2, 1, 2, "Apple", "Apple_partition_map", 3),
+            entry(0x504D, 2, 10, 20, "A", "Apple_HFS", 0x33),
+        ];
+        let d = disk(&ddm_block(0x4552, bs, 100, &[], 0), stride, &entries);
+        // The device's own block size is not consulted when block 0 has its signature.
+        let l = Layout::detect(&d, &d[512..], 512).unwrap();
+        assert_eq!(l.block_size(), u32::from(bs));
+        assert!(!l.is_old_style());
+        let map = Map::parse(&d[stride..], stride, CAP).unwrap();
+        let got: Vec<_> = map.partitions().map(Result::unwrap).collect();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[1].name(), b"A");
+        assert_eq!(map.entry(2), Some(Ok(got[1])));
+        assert_eq!(map.entry(0), None);
+        assert_eq!(map.entry(3), None);
+        // The partition fields count in the same unit.
+        let unit = u64::from(l.partition_block_size(2, &got[1]));
+        let r = ByteRange::from_apm(&got[1], unit, d.len() as u64 * 100).unwrap();
+        assert_eq!((r.offset, r.len), (10 * u64::from(bs), 20 * u64::from(bs)));
+        // The last block of the map must be there in full.
+        assert_eq!(
+            Map::parse(&d[stride..d.len() - 1], stride, CAP).unwrap_err(),
+            Error::Truncated
+        );
+    }
+}
+
+#[test]
+fn without_block_0_signature_the_device_block_size_is_used() {
+    let b = ddm_block(0, 512, 1, &[], 0);
+    let l = Layout::detect(&b, &[0; 2], 4096).unwrap();
+    assert_eq!((l.block_size(), l.is_old_style()), (4096, false));
+}
+
+#[test]
+fn old_style_map_counts_in_512_except_drivers_at_multiples_of_4() {
+    // sbBlkSize 2048, but the entries are 512 apart. Entry numbers are 1-based.
+    let types = [
+        "Apple_partition_map",
+        "Apple_Driver",
+        "Apple_HFS",
+        "Apple_Driver43",
+        "Apple_Driver43_CD",
+        "Apple_Driver_ATA",
+        "Apple_Driver_ATAPI",
+        "Apple_HFS",
+        "Apple_Free",
+        "Apple_Free",
+        "Apple_Free",
+        "Apple_Patches",
+    ];
+    let entries: Vec<_> = types
+        .iter()
+        .map(|t| entry(0x504D, 12, 64, 8, "", t, 0))
+        .collect();
+    let d = disk(&ddm_block(0x4552, 2048, 100, &[], 0), 512, &entries);
+    let l = Layout::detect(&d, &d[512..], 2048).unwrap();
+    assert_eq!((l.block_size(), l.is_old_style()), (512, true));
+    let map = Map::parse(&d[512..], 512, CAP).unwrap();
+    let units: Vec<_> = (1..=12)
+        .map(|n| l.partition_block_size(n, &map.entry(n).unwrap().unwrap()))
+        .collect();
+    // Only entries 4, 8 and 12 are candidates; 8 is not a driver type.
+    assert_eq!(
+        units,
+        [512, 512, 512, 2048, 512, 512, 512, 512, 512, 512, 512, 2048]
+    );
+    // Every listed driver type counts in 2048 at entry 4; a similar name does not.
+    for t in [
+        "Apple_Driver",
+        "Apple_Driver43",
+        "Apple_Driver43_CD",
+        "Apple_Driver_ATA",
+        "Apple_Driver_ATAPI",
+        "Apple_Patches",
+    ] {
+        let e = entry(0x504D, 12, 64, 8, "", t, 0);
+        assert_eq!(l.partition_block_size(4, &Entry::parse(&e).unwrap()), 2048);
+    }
+    let e = entry(0x504D, 12, 64, 8, "", "Apple_Driver_X", 0);
+    assert_eq!(l.partition_block_size(4, &Entry::parse(&e).unwrap()), 512);
+    // The older signature at byte 512 does not make a map old-style, nor does a 4096-byte device.
+    let b = ddm_block(0x4552, 2048, 100, &[], 0);
+    assert!(
+        !Layout::detect(&b, &[0x54, 0x53], 2048)
+            .unwrap()
+            .is_old_style()
+    );
+    let b = ddm_block(0x4552, 4096, 100, &[], 0);
+    assert!(!Layout::detect(&b, b"PM", 2048).unwrap().is_old_style());
+    // Without the block 0 signature, a 2048-byte device is treated the same way.
+    let l = Layout::detect(&[0; BLOCK_SIZE], b"PM", 2048).unwrap();
+    assert_eq!((l.block_size(), l.is_old_style()), (512, true));
 }
 
 #[test]

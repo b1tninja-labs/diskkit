@@ -1,10 +1,12 @@
 //! Partition records as byte ranges of the disk (`part.slice`; UEFI 2.10 5.2.1 and 5.3.3, Devices-121;
 //! `docs/sources.md`).
 //!
-//! This is the arithmetic half of a partition slice and needs no `ByteSource`: a parsed record, the logical block size
-//! and the disk length in bytes give the range of the disk the partition covers, or an error. All arithmetic is
-//! checked, so no input makes a constructor panic or wrap.
+//! The arithmetic needs no `ByteSource`: a parsed record, the logical block size and the disk length in bytes give the
+//! range of the disk the partition covers, or an error. [`gpt_slice`], [`mbr_slice`] and [`apm_slice`] take the disk
+//! itself and return the partition as a [`Slice`] of it, with the length taken from the source and not from the caller.
+//! All arithmetic is checked, so no input makes a constructor panic or wrap.
 
+use crate::source::{ByteSource, Slice};
 use crate::{apm, gpt, mbr};
 use core::fmt;
 
@@ -44,6 +46,15 @@ pub struct ByteRange {
 }
 
 impl ByteRange {
+    /// This range as a [`Slice`] of `disk`, checked against `disk.len()` whatever length the range was computed with.
+    ///
+    /// # Errors
+    /// [`Error::PastEnd`] when the range does not lie inside `disk`.
+    pub fn slice<S: ByteSource>(self, disk: S) -> Result<Slice<S>, Error> {
+        // `Slice::new` refuses exactly one thing: a range that ends past the source or past 64 bits.
+        Slice::from_range(disk, self).map_err(|_| Error::PastEnd)
+    }
+
     /// The range of `block_count` blocks of `block_size` bytes starting at block `start`, checked against a disk of
     /// `disk_len` bytes. A range that ends exactly at `disk_len` fits; a count of zero gives an empty range, which must
     /// still start at or before `disk_len`.
@@ -105,4 +116,41 @@ impl ByteRange {
             disk_len,
         )
     }
+}
+
+/// The partition a GPT entry describes, as a [`Slice`] of `disk` with `block_size`-byte logical blocks.
+///
+/// # Errors
+/// Those of [`ByteRange::from_gpt`], with `disk.len()` as the disk length.
+pub fn gpt_slice<S: ByteSource>(
+    disk: S,
+    entry: &gpt::Entry,
+    block_size: u64,
+) -> Result<Slice<S>, Error> {
+    ByteRange::from_gpt(entry, block_size, disk.len())?.slice(disk)
+}
+
+/// The partition an MBR entry describes, as a [`Slice`] of `disk`.
+///
+/// # Errors
+/// Those of [`ByteRange::from_mbr`], with `disk.len()` as the disk length.
+pub fn mbr_slice<S: ByteSource>(
+    disk: S,
+    entry: &mbr::Entry,
+    block_size: u64,
+) -> Result<Slice<S>, Error> {
+    ByteRange::from_mbr(entry, block_size, disk.len())?.slice(disk)
+}
+
+/// The partition an APM entry describes, as a [`Slice`] of `disk`. The block size is the caller's, as in
+/// [`ByteRange::from_apm`].
+///
+/// # Errors
+/// Those of [`ByteRange::from_apm`], with `disk.len()` as the disk length.
+pub fn apm_slice<S: ByteSource>(
+    disk: S,
+    entry: &apm::Entry<'_>,
+    block_size: u64,
+) -> Result<Slice<S>, Error> {
+    ByteRange::from_apm(entry, block_size, disk.len())?.slice(disk)
 }

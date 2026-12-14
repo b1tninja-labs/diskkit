@@ -141,3 +141,24 @@ fn truncation_and_bitflip_sweep_never_panics() {
         }
     }
 }
+
+/// The `sfdisk`-written 4096-byte-block disk (`tests/common/gpt4096/mod.rs`): a tool's protective MBR and header, not
+/// this project's reading of them.
+#[test]
+fn sfdisk_disk_is_gpt() {
+    let d = common::gpt4096::image();
+    assert_eq!(check_protective(&d[..512]), Protection::Protective);
+    assert_eq!(
+        probe_kind(&d[..512], &d[4096..8192], Some(&d[512..1024])),
+        Kind::Gpt
+    );
+    // Handed the 512-byte block 1 instead, the protective MBR is seen and no header: never reported as an MBR.
+    assert_eq!(
+        probe_kind(&d[..512], &d[512..1024], None),
+        Kind::ProtectiveWithoutGpt
+    );
+    // A damaged header CRC does not change what the source starts with; `gpt::select` decides validity.
+    let mut bad = d;
+    bad[4096 + 16] ^= 1;
+    assert_eq!(probe_kind(&bad[..512], &bad[4096..8192], None), Kind::Gpt);
+}

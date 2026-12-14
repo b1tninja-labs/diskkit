@@ -265,3 +265,28 @@ What the real bytes settle:
 
 What it does not settle: 4096-byte logical sectors (the probe's 4096 case), the MBR (`mbr.*`) or APM byte order, hybrid MBRs,
 a GPT with entries beyond the first three, and the unused-entry and attribute-bit cases beyond the values present.
+
+## 4096-byte logical blocks, from a tool-written disk (2026-12-13)
+
+The UEFI pages read give no worked 4096-byte image, so one was made with util-linux 2.42.4 `sfdisk --sector-size 4096`
+on a plain 8 MiB file (WSL, temporary directory, no block device). The exact commands and the excerpt are in
+`tests/common/gpt4096/`: LBA 0 to 5 and the last five blocks; every other byte of the file was zero. This is what one
+implementation writes, not a specification text.
+
+Observed in it:
+
+- **LBAs count logical blocks.** The primary header is at byte 4096 (LBA 1), the entry array at LBA 2 (four blocks for
+  128 entries of 128 bytes), the backup header in the last block (LBA 2047), its array at LBA 2043 to 2046. Partitions
+  `sfdisk` reports at sectors 256 and 768 start at bytes 1 MiB and 3 MiB.
+- **Integers are little-endian and both CRCs are the zlib CRC-32**, as on the Windows-written 512-byte disk.
+- **The protective MBR is at byte 0** and its record counts 4096-byte blocks (start 1, size 2047).
+- **The block size is not recorded on the disk** in anything this crate reads: `fdisk -b 512 -l` on the same file showed
+  only the protective MBR (a "dos" label with one `ee` record). A reader has to be told the size or find the header.
+
+What `probe::probe_block` does with this is this project's choice, not a specification rule: a header that parses at LBA 1
+of a candidate size (512, 4096); one whose header CRC passes beats one whose CRC does not; if none passes, the first that
+parses is reported and marked unverified, so the backup copy of a disk with a damaged primary header can still be read.
+The probe looks only at the primary header. A disk whose primary header no longer parses at all gives no block size.
+
+Not settled by this image: a 4096-byte-block disk from a real drive or from Windows, and block sizes other than 512 and
+4096.

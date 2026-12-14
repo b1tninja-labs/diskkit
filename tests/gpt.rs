@@ -3,7 +3,9 @@
 
 use diskkit::Guid;
 use diskkit::gpt::{Attributes, Copy, Entry, Error, Header, Used, examine, select};
-use diskkit::probe::{BlockSize, Defect, Protection, check_protective, probe_block_size};
+use diskkit::probe::{
+    BlockProbe, BlockSize, Defect, Protection, check_protective, probe_block, probe_block_size,
+};
 
 mod common;
 
@@ -839,7 +841,7 @@ fn probe_tries_512_then_4096() {
     assert_eq!(probe_block_size(&d4096), Some(BlockSize::B4096));
     assert_eq!(probe_block_size(&d4096[..8191]), None);
 
-    // Both parse: 512 is reported (documented order, not a judgment).
+    // Both parse and both CRCs pass: 512 is reported (documented order, not a judgment).
     let mut both = d512.clone();
     both[4096..8192].copy_from_slice(&common::gpt_header_block(4096, 256));
     assert_eq!(probe_block_size(&both), Some(BlockSize::B512));
@@ -914,4 +916,116 @@ fn missing_protective_mbr_is_reported() {
     let mut half = p;
     half[511] = 0;
     assert_eq!(check_protective(&half), Protection::Missing);
+}
+
+#[test]
+fn probe_prefers_a_header_whose_crc_verifies() {
+    let found = |size, header_crc_ok| {
+        Some(BlockProbe {
+            size,
+            header_crc_ok,
+        })
+    };
+    let d512 = common::gpt_disk_prefix(512, 2048);
+    let d4096 = common::gpt_disk_prefix(4096, 256);
+    assert_eq!(probe_block(&d512), found(BlockSize::B512, true));
+    assert_eq!(probe_block(&d4096), found(BlockSize::B4096, true));
+
+    // A header at both sizes, the 512 one damaged (FirstUsableLBA changed, inside the CRC): the verified 4096 wins.
+    let mut both = d512.clone();
+    both[4096..8192].copy_from_slice(&common::gpt_header_block(4096, 256));
+    both[512 + 40] ^= 1;
+    assert_eq!(probe_block(&both), found(BlockSize::B4096, true));
+    assert_eq!(probe_block_size(&both), Some(BlockSize::B4096));
+
+    // The only candidate is damaged: still reported, and marked, so that the backup copy can be reached.
+    for (disk, bs, size) in [
+        (&d512, 512, BlockSize::B512),
+        (&d4096, 4096, BlockSize::B4096),
+    ] {
+        let mut bad = disk.clone();
+        bad[bs + 40] ^= 1;
+        assert_eq!(probe_block(&bad), found(size, false));
+    }
+    // Both damaged: 512 then 4096.
+    both[4096 + 40] ^= 1;
+    assert_eq!(probe_block(&both), found(BlockSize::B512, false));
+    assert_eq!(probe_block(&[0u8; 8192]), None);
+}
+
+/// A disk with 4096-byte blocks written by `sfdisk`, not by this project (`tests/common/gpt4096/mod.rs`).
+#[test]
+fn sfdisk_written_4096_byte_disk() {
+    use common::gpt4096::{BLOCK, LEN, image};
+    use diskkit::Guid;
+    use diskkit::gpt::Used;
+    use diskkit::readers::{GptCaps, read_gpt, read_gpt_probing};
+
+    let disk = image();
+    assert_eq!(check_protective(&disk), Protection::Protective);
+    assert_eq!(
+        probe_block(&disk[..8192]),
+        Some(BlockProbe {
+            size: BlockSize::B4096,
+            header_crc_ok: true,
+        })
+    );
+    // Read at 512 it is not a GPT.
+    assert!(Header::parse(&disk[512..1024], 1).is_err());
+    assert!(read_gpt(&disk[..], 512, GptCaps::default()).is_err());
+
+    let (size, table) = read_gpt_probing(&disk[..], GptCaps::default()).unwrap();
+    assert_eq!(size, BlockSize::B4096);
+    assert_eq!(table.used, Used::Primary);
+    assert_eq!(table.agree, Some(true));
+    let h = table.header;
+    assert_eq!(h.alternate_lba, (LEN / BLOCK) as u64 - 1);
+    assert_eq!((h.first_usable_lba, h.last_usable_lba), (256, 2042));
+    assert_eq!(
+        h.disk_guid,
+        Guid::from_fields(
+            0x1111_1111,
+            0x2222,
+            0x3333,
+            [0x44, 0x44, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55]
+        )
+    );
+
+    // LBAs count 4096-byte blocks: start 256 is byte 1 MiB, 512 blocks are 2 MiB.
+    let mib = 1024 * 1024;
+    let ranges: Vec<(u64, u64)> = table
+        .partitions
+        .iter()
+        .map(|(_, r)| (r.offset, r.len))
+        .collect();
+    assert_eq!(ranges, [(mib, 2 * mib), (3 * mib, 4 * mib)]);
+    let names: Vec<String> = table
+        .partitions
+        .iter()
+        .map(|(e, _)| String::from_utf16(e.name_units()).unwrap())
+        .collect();
+    assert_eq!(names, ["diskkit-esp", "diskkit-data"]);
+    let (esp, _) = &table.partitions[0];
+    let (data, _) = &table.partitions[1];
+    assert_eq!(
+        esp.type_guid,
+        Guid::from_fields(
+            0xC12A_7328,
+            0xF81F,
+            0x11D2,
+            [0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B]
+        )
+    );
+    // attrs="RequiredPartition GUID:63" is bit 0 and bit 63.
+    assert!(!esp.attributes.required());
+    assert!(data.attributes.required());
+    assert_eq!(data.attributes.type_specific(), 0x8000);
+
+    // A damaged primary header: the size is still found (unverified) and the backup is used.
+    let mut bad = disk.clone();
+    bad[BLOCK + 40] ^= 1;
+    let (size, table) = read_gpt_probing(&bad[..], GptCaps::default()).unwrap();
+    assert_eq!(size, BlockSize::B4096);
+    assert_eq!(table.used, Used::BackupOnly);
+    assert_eq!(table.partitions.len(), 2);
 }

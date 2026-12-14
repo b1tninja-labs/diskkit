@@ -22,6 +22,8 @@ Run these from this directory; all four must pass before a change is done.
     cargo test
     cargo doc --no-deps          # with RUSTDOCFLAGS=-D warnings
 
+Run clippy, test and doc a second time with `--all-features`: `FileSource` and its test are behind `std`.
+
 The command-line crates are separate: run the same four commands inside `diskkit-cli/` and `diskkit-vhdx-cli/`
 (the second needs `D:\code\vhdkit` as a sibling directory, so it is not part of the default gates). `docs/cli.md` is their design.
 
@@ -36,7 +38,9 @@ registered the project. `cargo test` reports the `#[ignore]` stubs as ignored; t
    listed there as unverified (APM byte order and block unit; 4096-byte GPT sectors) blocks the row that needs it until a source states it. `D:\code\partwire`
    (the Python GPT reader) is a pointer, never the authority.
 2. **Sans-I/O and read-only.** The caller supplies bytes through `ByteSource`; the crate never opens a file, repairs a
-   table or writes a sector. `FileSource` is a later, feature-gated adapter (owner decision 3).
+   table or writes a sector. The one exception to "never opens a file" is `FileSource` (`src/file.rs`): a read-only
+   adapter behind the `std` feature, off by default (owner decision 3, settled 2026-12-13, reversible).
+   `core::core_has_no_io_and_no_unsafe` holds the exception to that file.
 3. **`unsafe` is forbidden** by the lint table in `Cargo.toml`; do not relax it to make something compile.
 4. **Check before allocating.** No count, length or LBA read from an image sizes an allocation or a loop before it is
    checked against the source length and a cap (entry count times entry size, APM map size).

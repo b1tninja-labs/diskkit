@@ -11,6 +11,15 @@ keywords = ["gpt", "mbr", "partition", "disk", "sans-io"]
 categories = ["filesystem", "parser-implementations"]
 include = ["/src/**", "/tests/*.rs", "/tests/common/**", "/docs/**", "/README.md", "/CHANGELOG.md", "/LICENSE", "/Cargo.toml", "/ROADMAP.md", "/PLAN.md"]
 
+[features]
+default = []
+# `diskkit::file::FileSource`, positioned read-only reads on a file (Windows and Unix). The rest of the crate does no I/O.
+std = []
+
+# docs.rs builds the adapter too.
+[package.metadata.docs.rs]
+all-features = true
+
 [lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"

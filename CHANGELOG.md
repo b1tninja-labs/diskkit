@@ -13,5 +13,9 @@ First usable state, assembled 2026-12-04 and 2026-12-05. `publish = false` stays
 - `readers`: `read_mbr`, `read_apm`, `read_gpt`, `read_gpt_probing`, each bounded by caps and the source length.
 - `diskkit-cli` (raw image) and `diskkit-vhdx-cli` (VHDX through `vhdkit`): `inspect <path>` prints a table or one line of JSON;
   read-only, bounded, no third-party dependencies. See `docs/cli.md`.
-- Not done: `FileSource` (owner decision 3), the `vhdkit` adapter, 4096-byte-sector GPT on a real disk, APM byte order
+- `file::FileSource` behind the `std` feature (off by default): positioned, read-only reads on a regular file.
+- `MbrTable::logical_types` and `ApmTable::labels` carry the types of logical partitions and the names and types of APM
+  partitions; `diskkit-cli` reports them and no longer re-reads the map. Its `FileSource` is now the library's.
+- MBR logical partitions checked against a table written by util-linux `sfdisk` (`docs/sources.md`).
+- Not done: the `vhdkit` adapter, 4096-byte-sector GPT on a real disk, APM byte order
   and block unit on a real image. See `ROADMAP.md`.

@@ -2,6 +2,8 @@
 
 pub mod apm;
 pub mod crc;
+#[cfg(all(feature = "std", any(windows, unix)))]
+pub mod file;
 pub mod gpt;
 pub mod guid;
 pub mod mbr;

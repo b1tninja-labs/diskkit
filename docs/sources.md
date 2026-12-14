@@ -356,3 +356,27 @@ The probe looks only at the primary header. A disk whose primary header no longe
 
 Not settled by this image: a 4096-byte-block disk from a real drive or from Windows, and block sizes other than 512 and
 4096.
+
+## sfdisk check of MBR logical partitions (2026-12-13)
+
+A second implementation-based check, of `mbr.record` and `mbr.extended`: util-linux `sfdisk` 2.42.4 (Arch Linux under
+WSL) wrote a `dos` label to a plain 8 MiB file of zeros (two primaries, one of them extended with type 0x0F, holding
+three logical partitions of types 0x83, 0x82 and 0x07). No block device was touched. The only non-zero bytes of the
+image were offsets 440 to 511 of sectors 0, 4096, 8192 and 12288; those four windows are the fixture in
+`tests/readers.rs` (`labels::sfdisk_written_logical_partitions`, which holds the `sfdisk` script), and the expected
+ranges and types are what `sfdisk -d` printed.
+
+`diskkit-cli inspect`, built and run under the same WSL on an image made with the same script, listed the same five
+starts, sizes (in bytes) and types as `sfdisk -d`.
+
+What these bytes show of what `sfdisk` writes:
+
+- The disk signature and the start and size fields are little-endian (label-id 0x1234abcd is stored `cd ab 34 12`).
+- The first EBR is the first sector of the extended partition. Record 1's start is relative to the EBR's own sector
+  (2048 in each); record 2's start is relative to the start of the extended partition (4096, then 8192).
+- The link record has type 0x05 even though the extended partition has type 0x0F. Records 3 and 4 are zero, and the
+  last EBR's record 2 is zero.
+
+What it does not settle: this is the same project whose source was read for these rules (Second pass), so it is evidence
+of what util-linux writes, not an independent source or a specification. No Windows-written extended partition, no
+0x85 container, no CHS field and no APM map was checked.

@@ -277,6 +277,10 @@ pub enum ExtendedError {
     TooManyLinks,
     /// [`ExtendedWalker::next`] was called after the chain ended or failed.
     Finished,
+    /// Two logical partitions share a block. Raised by `readers::read_mbr`, not by the walker.
+    LogicalOverlap,
+    /// A logical partition covers an EBR sector. Raised by `readers::read_mbr`, not by the walker.
+    LogicalCoversEbr,
 }
 
 impl fmt::Display for ExtendedError {
@@ -293,6 +297,8 @@ impl fmt::Display for ExtendedError {
             Self::LinkNotForward => f.write_str("EBR link does not move forward (loop)"),
             Self::TooManyLinks => f.write_str("EBR chain is longer than the allowed cap"),
             Self::Finished => f.write_str("EBR chain already ended"),
+            Self::LogicalOverlap => f.write_str("two logical partitions overlap"),
+            Self::LogicalCoversEbr => f.write_str("a logical partition covers an EBR sector"),
         }
     }
 }

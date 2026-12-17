@@ -158,7 +158,22 @@ pub struct MbrTable {
 ///
 /// # Errors
 /// [`ReadError::Source`] when a read fails (including a source that lies about its length), [`ReadError::Mbr`],
-/// [`ReadError::Extended`] (including `TooManyLinks` at the cap) and [`ReadError::Range`].
+/// [`ReadError::Extended`] (including `TooManyLinks` at the cap, and `LogicalOverlap` / `LogicalCoversEbr`, see
+/// below) and [`ReadError::Range`].
+///
+/// # Overlapping logical partitions
+/// The walk refuses two logical partitions that share a block, and a logical partition that covers any EBR sector read
+/// (its own, or another's). `docs/sources.md` records no rule on this for extended partitions (only offsets and the
+/// chain), and [`mbr::Sector::validate`] checks overlap among primaries only. **This is this project's own rule**, not
+/// something a specification or util-linux states: an image that breaks it cannot be mapped to disjoint byte ranges, and
+/// a reader that hands overlapping ranges to a file-system reader invites it to treat one block as two things. The check
+/// holds at most [`Caps::max_links`] ranges and EBR LBAs (one of each per sector actually read) and sorts them.
+///
+/// # Limitation: 512-byte blocks only
+/// This reader always uses 512-byte blocks: block 0 and every EBR is read at `lba * 512`, and the returned
+/// [`ByteRange`]s multiply block counts by 512. On a disk with 4096-byte logical sectors, whose MBR counts 4096-byte
+/// blocks, the ranges are 8 times too small and the EBRs are read at the wrong offsets; no block size is learned or
+/// accepted here (unlike [`read_gpt`]). The behaviour is deliberate for now and unchanged.
 pub fn read_mbr<S: ByteSource + ?Sized>(source: &S, caps: Caps) -> Result<MbrTable, ReadError> {
     let disk_len = source.len();
     let mut buf = [0u8; 512];
@@ -178,6 +193,10 @@ pub fn read_mbr<S: ByteSource + ?Sized>(source: &S, caps: Caps) -> Result<MbrTab
     let mut logicals = Vec::new();
     let mut logical_types = Vec::new();
     let mut links_left = caps.max_links;
+    // Absolute LBAs of every EBR sector read, and every logical partition as `[start, end)` in blocks; both bounded by
+    // `max_links` because each entry is paid for by one sector read.
+    let mut ebr_lbas: Vec<u64> = Vec::new();
+    let mut logical_blocks: Vec<(u64, u64)> = Vec::new();
     for ext in validated
         .partitions()
         .filter(|e| mbr::is_extended_type(e.record.os_type))
@@ -189,7 +208,10 @@ pub fn read_mbr<S: ByteSource + ?Sized>(source: &S, caps: Caps) -> Result<MbrTab
                 .checked_sub(1)
                 .ok_or(mbr::ExtendedError::TooManyLinks)?;
             read_block(source, lba, &mut buf)?;
+            ebr_lbas.push(lba);
             if let mbr::Step::Logical(l) = walker.next(&buf)? {
+                // The walker checked `start + size <= ext_end`, which fits in 64 bits.
+                logical_blocks.push((l.start, l.start.saturating_add(l.size)));
                 logicals.push(ByteRange::from_blocks(
                     l.start, l.size, BLOCK_SIZE, disk_len,
                 )?);
@@ -197,12 +219,39 @@ pub fn read_mbr<S: ByteSource + ?Sized>(source: &S, caps: Caps) -> Result<MbrTab
             }
         }
     }
+    check_logicals_disjoint(&logical_blocks, &ebr_lbas)?;
     Ok(MbrTable {
         disk_signature: sector.disk_signature,
         primaries,
         logicals,
         logical_types,
     })
+}
+
+/// The project's own rule for logical partitions (see [`read_mbr`]): no two share a block and none covers an EBR sector.
+/// `logicals` are `[start, end)` block ranges, `ebrs` the LBAs of the EBR sectors read.
+fn check_logicals_disjoint(
+    logicals: &[(u64, u64)],
+    ebrs: &[u64],
+) -> Result<(), mbr::ExtendedError> {
+    let mut sorted = logicals.to_vec();
+    sorted.sort_unstable();
+    let mut reach = 0u64;
+    for &(start, end) in &sorted {
+        if start < reach {
+            return Err(mbr::ExtendedError::LogicalOverlap);
+        }
+        // Disjoint so far, so ends rise with starts.
+        reach = end;
+    }
+    for &lba in ebrs {
+        // The last range starting at or before `lba`; the ranges are disjoint, so only it can cover `lba`.
+        let after = sorted.partition_point(|&(start, _)| start <= lba);
+        if after > 0 && lba < sorted[after - 1].1 {
+            return Err(mbr::ExtendedError::LogicalCoversEbr);
+        }
+    }
+    Ok(())
 }
 
 /// What block 0 said, reported and never required.

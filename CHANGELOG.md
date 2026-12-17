@@ -1,8 +1,11 @@
 # Changelog
 
-## Unreleased (0.1.0, not published)
+## Unreleased (after 0.1.0)
 
-First usable state, assembled 2026-12-04 and 2026-12-05. Publishable since 2026-12-05; not yet published.
+0.1.0 of `diskkit`, `diskkit-cli` and `diskkit-vhdx-cli` was published on 2026-12-05 and is immutable. The entries below
+were assembled from 2026-12-04 through 2026-12-13; some are in 0.1.0 and some came after it (the `std` feature and
+`FileSource` did, so `diskkit-cli` cannot package against the published `diskkit`). The next version number is the
+owner's decision (0.1.1 or 0.2.0) and is not yet chosen; nothing here has been bumped.
 
 - `ByteSource` and `Slice` (`source`), `Guid` (`guid`), CRC-32 (`crc`), partition byte ranges (`part`).
 - GPT (`gpt`): header and entry-array parsing, CRC checks, overlap check, primary or backup selection with an agreement
@@ -20,5 +23,7 @@ First usable state, assembled 2026-12-04 and 2026-12-05. Publishable since 2026-
 - `MbrTable::logical_types` and `ApmTable::labels` carry the types of logical partitions and the names and types of APM
   partitions; `diskkit-cli` reports them and no longer re-reads the map. Its `FileSource` is now the library's.
 - MBR logical partitions checked against a table written by util-linux `sfdisk` (`docs/sources.md`).
+- 4096-byte-block GPT checked against an image written by util-linux `sfdisk --sector-size 4096` (2026-12-13;
+  `tests/common/gpt4096`, `docs/sources.md`).
 - Not done: the `vhdkit` adapter; a 4096-byte-block GPT from a real drive or Windows (only an `sfdisk` image); an
   Apple-written APM image. See `ROADMAP.md`.

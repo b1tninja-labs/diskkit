@@ -5,10 +5,14 @@ Partition Map), a probe, and a partition as a byte range of the disk. The crate 
 hand it bytes through the `ByteSource` trait and it hands back byte ranges. It sits between a container reader such as
 `vhdkit` and a file-system reader.
 
-Status: pre-release (`0.1.0`, `publish = false`). Read-only. The GPT reader is checked against a real Windows-written
-disk; the MBR reader rests on util-linux code and secondary descriptions; the Apple Partition Map reader rests on
-Apple's archived documentation with an unverified byte order. `ROADMAP.md` lists every row and its state, and
-`docs/sources.md` says which facts are read, derived or unverified.
+Status: `0.1.0` of `diskkit`, `diskkit-cli` and `diskkit-vhdx-cli` was published to crates.io on 2026-12-05 and is
+immutable. The tree has changed since (the root crate gained a `std` feature), so the next release needs a new version;
+the number is the owner's decision (0.1.1 or 0.2.0) and is not yet chosen. Read-only. The GPT reader is checked against
+a real Windows-written disk (512-byte blocks) and an `sfdisk`-written 4096-byte-block disk; the MBR reader rests on
+util-linux code, an `sfdisk`-written image and secondary descriptions; the Apple Partition Map reader's byte order and
+block unit come from Apple's `IOApplePartitionScheme` source (settled 2026-12-13), and no Apple-written image has been
+read. `ROADMAP.md` lists every row and its state, and `docs/sources.md` says which facts are read, derived or
+unverified.
 
 ## Use
 
@@ -48,8 +52,12 @@ Command-line front ends live in separate crates, so this one keeps no I/O: `disk
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
-cargo doc --no-deps
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --all-features
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
 ```
 
-Tests that need a real disk are gated on `DISKKIT_REAL_GPT_DIR` and skip when it is unset. Minimum supported Rust
+The last three repeat the gates with `--all-features`: `FileSource` and its test are behind `std`. Tests that need a real
+disk are gated on `DISKKIT_REAL_GPT_DIR` and pass without checking anything when it is unset. Minimum supported Rust
 version: 1.85 (see `docs/msrv.md`). Contributing: `CONTRIBUTING.md`. Release notes: `CHANGELOG.md`.

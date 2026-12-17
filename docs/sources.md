@@ -21,6 +21,16 @@ is a pointer only, never the authority.
   **read (web)**. The main session did not re-fetch them, and where a fact is a subagent's derivation rather than the
   page's text it says **derived**. Importing these documents into the corpus (`primarysource`) is the owner's call and
   would replace the web reading.
+- **Update 2026-12-16: the UEFI specification is now in the corpus** as UEFI 2.11 (`primarysource` tools `uefi_search`,
+  `uefi_read`, `uefi_docs`). The statements above that UEFI is "not in the corpus" describe 2026-12-04 and are kept as the
+  record. What was re-read in 2.11 on 2026-12-16 (and nothing else, so the other facts here still rest on the 2.10 web
+  reading): section 5.2.1 (Tables 5.1 and 5.2 and the C structs), section 5.3.1 (overview, placement of the arrays, unused
+  entry, minimum 16,384 bytes, first usable LBA 34 and 6), section 5.3.2 (Table 5.5 and the validity test) and section 5.3.3
+  (Tables 5.6 to 5.8). The GPT header table is **Table 5.5 in section 5.3.2** (the 2.10 page has it there too, fetched 2026-12-16);
+  the roadmap's earlier "5.3.1, Table 5.5" was a wrong section number, now corrected. Table 5.1 in 2.11 still says
+  BootCode is 424 bytes while its C struct says `BootStrapCode[440]`. 2.11 states no byte order for the MBR LBA fields
+  (`UINT8[4]`) or for the GPT integers, and the partition name is still only "Null-terminated string" of `CHAR16`. Not
+  re-read in 2.11: the protective MBR section 5.2.3 and its Tables 5.3 and 5.4, Appendix A, section 7.5.7 `CalculateCrc32()`.
 
 ## Documents
 
@@ -63,12 +73,19 @@ Table 5.3, while both tables put the disk signature at 440. 424 + 16 does not re
 not list. Treat the BootCode size as **unverified**, and take the offsets from the rows that agree: disk signature 440,
 unknown 444, records 446, signature 510. Re-read the page before M2.
 
+*Superseded:* settled in the Second pass below ("MBR BootCode is 440 bytes"); UEFI 2.11 was re-read on 2026-12-16 and has
+the same 424 in Table 5.1 and `BootStrapCode[440]` in the struct.
+
 Partition record, Table 5.2, 16 bytes: BootIndicator offset 0 (1; 0x80 bootable, ignored by firmware); StartingCHS 1
 (3; ignored); OSType 4 (1; 0xEF is the UEFI System Partition, 0xEE is GPT Protective); EndingCHS 5 (3; ignored);
 StartingLBA 8 (4); SizeInLBA 12 (4).
 
 **Unverified: the byte order of StartingLBA and SizeInLBA.** The page's C struct declares them as `UINT8[4]` and states
 no endianness. No other source in this project states it.
+
+*Superseded (as to the code):* the Second pass below records little-endian from util-linux code and a secondary page, and
+the 2026-12-13 `sfdisk` check ("sfdisk check of MBR logical partitions") reads it off written bytes. No specification states
+it; UEFI 2.11 is still silent (re-read 2026-12-16).
 
 Validity (5.2.1): signature 0xAA55; records with OSType 0 or SizeInLBA 0 may be ignored; otherwise each partition lies
 within the disk and no two overlap.
@@ -81,6 +98,9 @@ not representable; StartingLBA 0x00000001; SizeInLBA disk size minus one, or 0xF
 **Not found:** a standalone MBR specification (the MBR is described here only as UEFI frames it: CHS decoding, the
 extended partition type, and the OS type table other than 0xEE and 0xEF are not stated). Extended and logical partitions
 are therefore out of scope until a source is read.
+
+*Superseded:* the Second pass ("Extended partitions") read util-linux code and Wikipedia, and `mbr.extended` is built on them;
+still no specification.
 
 ## GPT (UEFI 2.10, 5.3.1 to 5.3.3) read (web)
 
@@ -113,9 +133,14 @@ is unverified** (the partwire fixture decodes consistently as little-endian, whi
 source). A minimum of 16,384 bytes is reserved for the entry array (so 128 entries of 128 bytes). Minimum
 `FirstUsableLBA`: 34 for 512-byte blocks (1 MBR, 1 header, 32 array), 6 for 4096-byte blocks.
 
+*Superseded (byte order):* the "little-endian is unverified" sentence above is settled by "Real-image check (2026-12-05)", and
+the 4096-byte case by "4096-byte logical blocks, from a tool-written disk". Neither is a specification text; UEFI 2.11
+(re-read 2026-12-16) states no byte order either.
+
 GPT partition entry, Table 5.6 (size `SizeOfPartitionEntry`, at least 128): PartitionTypeGUID 0 (16; all zero means
 unused); UniquePartitionGUID 16 (16); StartingLBA 32 (8); EndingLBA 40 (8; inclusive); Attributes 48 (8); PartitionName
-56 (72; CHAR16[36], null-terminated; the page does not say UTF-16 explicitly, **unverified**); Reserved from 128 (zero).
+56 (72; CHAR16[36], null-terminated; the page does not say UTF-16 explicitly, **unverified**; *superseded:* the Second pass
+records UCS-2 by the default of Table 2.3, and 2.11 Table 5.6 still says only "Null-terminated string"); Reserved from 128 (zero).
 An entry whose fields are all zero is unused. Partitions may not overlap. Attribute bits, Table 5.8: bit 0 Required
 Partition, bit 1 No Block IO Protocol, bit 2 Legacy BIOS Bootable, bits 3 to 47 undefined (zero), bits 48 to 63
 reserved for the type GUID's owner. Table 5.7 GUIDs: EFI System Partition `C12A7328-F81F-11D2-BA4B-00A0C93EC93B`;
@@ -143,14 +168,20 @@ zlib CRC-32 (polynomial 0x04C11DB7 reflected, initial and final complement); `pa
 only). `ROADMAP.md` row `gpt.crc` stays open until a named source or a published vector is read; a CRC-32 check value
 needs a citation (vhdkit did the same for CRC-32C from RFC 7143).
 
+*Superseded:* `gpt.crc` is `[ok]`; the zlib CRC-32 variant is confirmed on a Windows-written disk ("Real-image check
+(2026-12-05)") and again on the `sfdisk`-written 4096-byte disk. No specification text names the variant.
+
 ## Apple Partition Map (Inside Macintosh: Devices; TN1189) read (web)
 
 Types are Pascal `Integer` (16 bits) and `LongInt` (32 bits) in packed records. **The pages state no byte order and no
 offsets.** The offsets below are the subagent's running sums of the stated types, each record summing to 512 bytes
 (**derived**). Big-endian is the expectation for 68k-era Macintosh data but is **unverified**: no page read says so.
 
+*Superseded:* byte order (big-endian) is settled in "Apple Partition Map: byte order and block unit (2026-12-13)" from
+Apple's `IOApplePartitionScheme` source; no Apple-written image has been read. The offsets are still derived.
+
 Driver Descriptor Record, "always located at physical block 0" (Devices-121): sbSig 0 (2; must equal `sbSIGWord`, **the
-value is not on the pages read; 'ER' 0x4552 appears only in a TN1189 summary and is unverified**); sbBlkSize 2 (2, bytes
+value is not on the pages read; 'ER' 0x4552 appears only in a TN1189 summary and is unverified; superseded: Devices-125 gives $4552 (Second pass) and the IOKit header agrees**); sbBlkSize 2 (2, bytes
 per block); sbBlkCount 4 (4); sbDevType 8 (2, reserved); sbDevId 10 (2, reserved); sbData 12 (4, reserved); sbDrvrCount
 16 (2); ddBlock 18 (4); ddSize 22 (2, in 512-byte blocks); ddType 24 (2; TN1189: MacSCSI 0x0001, MacATA 0x0701, chained
 types 0xFFFF and 0xF8FF); ddPad 26 (486).
@@ -165,6 +196,9 @@ pmLgBootStart 92 (4); pmBootSize 96 (4); pmBootAddr 100 (4); pmBootAddr2 104 (4)
 Block size: `sbBlkSize` is the device block size in bytes; TN1189 (verbatim) says all drive I/O is in 512-byte logical blocks.
 The unit of the partition map fields is "blocks" in Devices-121; that it is the 512-byte block is TN1189's rule, and how
 the two reconcile on a 2048-byte-block device is **unverified**.
+
+*Superseded:* the 2026-12-13 APM section settles the block unit from `IOApplePartitionScheme.cpp` `scan` (the map block
+size is `sbBlkSize`, not a fixed 512) and `apm::Layout` implements it; the "512-only" reading here is withdrawn.
 
 Type strings (Devices-126, verbatim): Apple_partition_map, Apple_Driver, Apple_Driver43, Apple_MFS, Apple_HFS,
 Apple_Unix_SVR2, Apple_PRODOS, Apple_Free, Apple_Scratch; names beginning "Apple_" are reserved. TN1189 adds
@@ -181,6 +215,12 @@ The summary-derived items (an 'QSCZ' pmPad example) are not used.
 - An unused GPT entry is all zero; entry size is a field, not 128 (5.3.1, 5.3.3).
 
 ## Not found / unverified (the M1 and M2 blockers)
+
+*Superseded as a whole (2026-12-16); kept as the 2026-12-04 record. Current state: the UEFI specification is in the corpus
+as 2.11 (top of this file); the MBR specification and Apple's documentation are not. Now: MBR LBA byte order is
+little-endian from util-linux code and an `sfdisk` image, not a specification; GPT byte order and the CRC variant are
+settled by the Windows image; CHAR16 is UCS-2 by default (Second pass); APM byte order, `sbSIGWord` and block unit by
+Devices-125 and the IOKit source (2026-12-13); 424 versus 440 is settled as 440 (Second pass).*
 
 - Not found in corpus: UEFI specification, MBR specification, Apple Partition Map documentation.
 - Unverified: MBR LBA byte order; GPT header integer byte order; the CRC variant; CHAR16 as UTF-16; APM byte order,
@@ -223,6 +263,10 @@ and was not read.
 
 ### Not settled (UEFI is silent; no source found)
 
+*Superseded, item by item: GPT byte order and the CRC variant by "Real-image check (2026-12-05)"; APM byte order and block
+unit by "Apple Partition Map: byte order and block unit (2026-12-13)"; the "512-only rule" below was dropped when
+`apm::Layout` landed. The text is kept as the record of 2026-12-04.*
+
 - **GPT integer byte order.** UEFI 2.10 never states it for the disk format. The nearest sentence is 1.9.1, "Supported
   processors are 'little endian' machines", about CPUs. The partwire fixture and every real GPT reader use little-endian,
   and the MBR code above is little-endian, but no specification page read says so for GPT.
@@ -263,7 +307,9 @@ What the real bytes settle:
   CRC, the same disk GUID, and its entry array in the 32 blocks before it, byte-identical to the primary's.
 - **The protective MBR** has one 0xEE record starting at LBA 1 (`01 00 00 00` little-endian) and the 0x55 0xAA signature.
 
-What it does not settle: 4096-byte logical sectors (the probe's 4096 case), the MBR (`mbr.*`) or APM byte order, hybrid MBRs,
+What it does not settle: 4096-byte logical sectors (the probe's 4096 case; *superseded in part:* an `sfdisk`-written 4096-byte
+disk is checked in "4096-byte logical blocks, from a tool-written disk (2026-12-13)", still not one from Windows or a real
+drive), the MBR (`mbr.*`) or APM byte order, hybrid MBRs,
 a GPT with entries beyond the first three, and the unused-entry and attribute-bit cases beyond the values present.
 
 ## Apple Partition Map: byte order and block unit (2026-12-13)
@@ -328,7 +374,8 @@ software or a third-party writer has been read**. The old-style exception rests 
 
 ### Not covered
 
-`readers::read_apm` and `probe::probe_kind` still assume a 512-byte map block: they do not call `apm::Layout`. On a disk
+*Superseded: closed 2026-12-13, see the paragraph after this one.* `readers::read_apm` and `probe::probe_kind` assumed a
+512-byte map block: they did not call `apm::Layout`. On a disk
 whose map is at another stride they find no map, and on an old-style map they give the driver entries at numbers
 divisible by 4 a quarter of their size.
 
@@ -383,3 +430,26 @@ What these bytes show of what `sfdisk` writes:
 What it does not settle: this is the same project whose source was read for these rules (Second pass), so it is evidence
 of what util-linux writes, not an independent source or a specification. No Windows-written extended partition, no
 0x85 container, no CHS field and no APM map was checked.
+
+## Where each source was read, and what has no URL recorded (2026-12-16)
+
+An audit asked which read facts have no recorded location. Fetched again on 2026-12-16 (WebFetch, a page read, nothing
+stored) and found to contain what is cited:
+
+- `https://uefi.org/specs/UEFI/2.10/05_GUID_Partition_Table_Format.html`: has the GPT Header table (Table 5.5) in section
+  5.3.2, with Signature at offset 0 and HeaderCRC32 at offset 16. Only that was checked, not the whole chapter again.
+- `https://raw.githubusercontent.com/util-linux/util-linux/master/include/pt-mbr.h`: `struct dos_partition` with
+  `start_sect[4]` and `nr_sects[4]`, and the `mbr[510] == 0x55 && mbr[511] == 0xaa` check. This is the `master` branch on
+  2026-12-16, **not a pinned commit**; the original 2026-12-04 reading recorded no commit.
+- `https://en.wikipedia.org/wiki/Master_boot_record`: says "all multi-byte fields are little-endian" in the partition
+  table entries section (first 100,000 characters of the page read).
+- `https://developer.apple.com/library/archive/documentation/mac/Devices/Devices-125.html`: gives `sbSIGWord` as $4552.
+
+**No URL recorded** (read by subagents on 2026-12-04 and not re-fetched; the page text was returned to the session but the
+address was not written down): util-linux `libfdisk/src/dos.c` (lines 1 to 1000) and the commit of either util-linux file;
+Wikipedia's page on the Extended Boot Record; the Microsoft Learn partition-type pages and the `PARTITION_INFORMATION_GPT`
+and "Windows and GPT FAQ" pages (named in the Real-image check, no address recorded); Apple's Devices-121, 124, 126 and
+127 individually (only the directory `https://developer.apple.com/library/archive/documentation/mac/Devices/` is
+recorded; Devices-125 is now confirmed above); the TN1189 URL is recorded in the Documents table but was not re-fetched.
+The kernel's `msdos.c` was never read (HTTP 429). The WSL `sfdisk` and `blkid` runs have no URL; they are commands
+recorded in the tests.

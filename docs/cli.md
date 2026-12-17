@@ -2,7 +2,7 @@
 
 Two binaries look at the partition table of one disk image and print what they find. Both are separate crates, outside
 the root package, so the `diskkit` library keeps `unsafe` forbidden and does no I/O (`AGENTS.md`, invariant 2). Both are
-`publish = false`. They follow the shape of `vhdkit-cli` (one bounded, read-only look at one file), but the output
+published on crates.io at 0.1.0 (2026-12-05, immutable; `docs/publishing.md`), and the tree has moved on since. They follow the shape of `vhdkit-cli` (one bounded, read-only look at one file), but the output
 format is their own.
 
 | Binary | Crate | Looks at | Status |
@@ -53,7 +53,7 @@ Each partition: `index` (position in this list, from 0), `offset` and `len` (byt
 
 - GPT: `type` is the partition type GUID, lower case, 8-4-4-4-12 (`Guid`'s display form, first three fields little-endian
   as `docs/sources.md` records); `name` is the 36-unit name up to the first zero unit, decoded as UTF-16 with lossy
-  replacement (the specification page does not state that it is valid UTF-16).
+  replacement (UEFI's `CHAR16` name field is not stated to be UTF-16; `docs/sources.md` reads it as UCS-2, and the tool decodes it as UTF-16 anyway).
 - MBR: `type` is the `OSType` byte as two lower-case hex digits (`"83"`); `name` is `null`. Primary records come first
   (protective and extended ones included) then logical partitions, whose type is `MbrTable::logical_types`.
 - APM: `type` and `name` are the `pmParType` and `pmPartName` strings up to the first NUL, lossy UTF-8. `Apple_Free`

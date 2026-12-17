@@ -786,6 +786,85 @@ fn overlap_check_never_panics() {
     }
 }
 
+/// Slots in a deliberately scrambled order (a stride coprime to `n`), so sorted order never equals slot order.
+fn scrambled(n: usize) -> Vec<usize> {
+    (0..n).map(|i| (i * 4099 + 7) % n).collect()
+}
+
+fn big_header(n: u32, last_usable: u64) -> Header {
+    let mut h = Header::parse(&header_block(), 1).unwrap();
+    h.number_of_entries = n;
+    h.last_usable_lba = last_usable;
+    h
+}
+
+#[test]
+fn check_no_overlap_scales_to_the_largest_arrays() {
+    // gpt.overlap, audit finding: the pair scan re-parsed entries in its inner loop, 99 s in a debug build for 8192
+    // disjoint entries. Hand-built: slot s holds blocks 34 + 10k ..= 43 + 10k, with k a scrambled rank.
+    const N: usize = 8192;
+    const N64: u64 = 8192;
+    let h = big_header(8192, 34 + 10 * N64);
+    let mut a = vec![0u8; N * 128];
+    for (slot, k) in scrambled(N).into_iter().enumerate() {
+        let start = 34 + 10 * k as u64;
+        let mut e = entry_bytes();
+        put(&mut e, 32, &start.to_le_bytes());
+        put(&mut e, 40, &(start + 9).to_le_bytes());
+        a[slot * 128..(slot + 1) * 128].copy_from_slice(&e);
+    }
+    let t = std::time::Instant::now();
+    assert_eq!(h.check_no_overlap(&a, 1 << 20), Ok(()));
+    // Loose: a debug build takes milliseconds; the quadratic scan took over a minute.
+    assert!(t.elapsed().as_secs() < 10, "took {:?}", t.elapsed());
+    // One collision at the far end of the sorted order is still found, and names the slots in increasing order.
+    let (s0, s1) = (5usize, 6000usize);
+    let src = a[s0 * 128 + 32..s0 * 128 + 48].to_vec();
+    a[s1 * 128 + 32..s1 * 128 + 48].copy_from_slice(&src);
+    assert_eq!(
+        h.check_no_overlap(&a, 1 << 20),
+        Err(Error::Overlap {
+            first: s0,
+            second: s1
+        })
+    );
+}
+
+#[test]
+fn check_no_overlap_finds_every_shape_in_any_slot_order() {
+    // Every pair is tried in both slot orders, with a disjoint bystander between them in slot order.
+    type Span = (u64, u64);
+    let shapes: [(Span, Span, bool); 8] = [
+        ((40, 99), (40, 99), true),    // identical
+        ((40, 199), (100, 120), true), // nested
+        ((40, 199), (40, 120), true),  // nested, shared start
+        ((40, 120), (100, 199), true), // partial
+        ((40, 100), (100, 199), true), // one shared block
+        ((40, 99), (100, 199), false), // adjacent
+        ((40, 99), (101, 199), false), // gap
+        ((50, 50), (50, 50), true),    // single block, identical
+    ];
+    for (x, y, overlaps) in shapes {
+        for (p, q) in [(x, y), (y, x)] {
+            for (sp, sq) in [(0usize, 9usize), (9, 0)] {
+                let a = ranges(128, &[(sp, p.0, p.1), (4, 300, 400), (sq, q.0, q.1)]);
+                let want = if overlaps {
+                    Err(Error::Overlap {
+                        first: sp.min(sq),
+                        second: sp.max(sq),
+                    })
+                } else {
+                    Ok(())
+                };
+                assert_eq!(overlap_of(&a), want, "{p:?} vs {q:?} in slots {sp},{sq}");
+            }
+        }
+    }
+    // Entry errors win over overlaps now that every slot is parsed first (documented on the method).
+    let a = ranges(128, &[(0, 40, 99), (1, 50, 60), (2, 10, 20)]);
+    assert_eq!(overlap_of(&a), Err(Error::EntryOutOfRange));
+}
+
 #[test]
 fn attribute_bits_split() {
     let a = Attributes(0b101);

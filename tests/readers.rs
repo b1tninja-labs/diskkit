@@ -129,6 +129,92 @@ fn mbr_three_link_extended_chain() {
     assert_eq!(src.reads.get(), 4);
 }
 
+mod common;
+
+/// 200-block disk: one extended primary at blocks 10..160, then EBR sectors at the given absolute LBAs, each as
+/// `(ebr_lba, logical (rel_start, size), link (abs lba, size))`. Hand-built from docs/sources.md (second pass): record 1
+/// is relative to its EBR, record 2 to the extended partition start. The overlap rule itself is this project's own.
+/// One EBR of [`ext_image`]: its LBA, record 1 `(relative start, size)` and the link `(absolute LBA, size)`.
+type Ebr = (u64, Option<(u32, u32)>, Option<(u64, u32)>);
+
+fn ext_image(ebrs: &[Ebr]) -> Vec<u8> {
+    let mut d = vec![0u8; 512 * 200];
+    let mut m = common::blank_mbr();
+    common::put_record(&mut m, 0, 0x05, 10, 150);
+    d[..512].copy_from_slice(&m);
+    for &(lba, logical, link) in ebrs {
+        let mut e = common::blank_mbr();
+        if let Some((rel, size)) = logical {
+            common::put_record(&mut e, 0, 0x83, rel, size);
+        }
+        if let Some((abs, size)) = link {
+            common::put_record(&mut e, 1, 0x05, u32::try_from(abs - 10).unwrap(), size);
+        }
+        let o = usize::try_from(lba).unwrap() * 512;
+        d[o..o + 512].copy_from_slice(&e);
+    }
+    d
+}
+
+fn ext_err(img: &[u8]) -> Result<Vec<ByteRange>, ReadError> {
+    read_mbr(img, Caps::default()).map(|t| t.logicals)
+}
+
+#[test]
+fn mbr_overlapping_logicals_are_refused() {
+    use diskkit::mbr::ExtendedError::{LogicalCoversEbr, LogicalOverlap};
+    let bad = |e| Err(ReadError::Extended(e));
+    // Every case is two EBRs, at blocks 10 and 30, each holding one logical partition `(relative start, size)`; the
+    // first links to the second.
+    let two = |a: (u32, u32), b: (u32, u32)| {
+        ext_err(&ext_image(&[
+            (10, Some(a), Some((30, 20))),
+            (30, Some(b), None),
+        ]))
+    };
+    // Disjoint: 11..16 and 31..36. Adjacent: 11..30 ends where the EBR at 30 begins, and 31..36 follows it.
+    assert_eq!(
+        two((1, 5), (1, 5)),
+        Ok(vec![r(11 * 512, 5 * 512), r(31 * 512, 5 * 512)])
+    );
+    assert!(two((1, 19), (1, 5)).is_ok());
+    // Adjacent logicals with no EBR between: 31..36 (from EBR 10) and 36..41 (from EBR 30).
+    assert!(two((21, 5), (6, 5)).is_ok());
+    // Chain order is not block order: the later logical lies wholly before the earlier one (31..34, then 35..40).
+    assert!(two((25, 5), (1, 3)).is_ok());
+    // Logicals that skip over the later EBR but share blocks: identical, nested both ways, partial both ways.
+    assert_eq!(two((21, 5), (1, 5)), bad(LogicalOverlap)); // 31..36 twice
+    assert_eq!(two((21, 15), (5, 5)), bad(LogicalOverlap)); // 31..46 holds 35..40
+    assert_eq!(two((25, 5), (1, 15)), bad(LogicalOverlap)); // 35..40 inside 31..46
+    assert_eq!(two((21, 10), (6, 10)), bad(LogicalOverlap)); // 31..41, 36..46
+    assert_eq!(two((25, 5), (1, 8)), bad(LogicalOverlap)); // 35..40, 31..39: later in the chain, lower start
+    assert_eq!(two((21, 5), (5, 5)), bad(LogicalOverlap)); // 31..36, 35..40: one shared block
+    // A logical that covers an EBR sector and nothing else: 11..31 holds the EBR at 30 (own EBR at 10 excluded).
+    assert_eq!(two((1, 20), (6, 5)), bad(LogicalCoversEbr));
+    // A logical that starts on its own EBR sector.
+    assert_eq!(
+        ext_err(&ext_image(&[(10, Some((0, 5)), None)])),
+        bad(LogicalCoversEbr)
+    );
+    // The covered EBR holds no logical itself, only a link onward.
+    let img = ext_image(&[
+        (10, Some((1, 20)), Some((30, 20))),
+        (30, None, Some((50, 20))),
+        (50, Some((1, 5)), None),
+    ]);
+    assert_eq!(ext_err(&img), bad(LogicalCoversEbr));
+    // The same chain with the first logical one block shorter is accepted.
+    let img = ext_image(&[
+        (10, Some((1, 19)), Some((30, 20))),
+        (30, None, Some((50, 20))),
+        (50, Some((1, 5)), None),
+    ]);
+    assert_eq!(
+        ext_err(&img),
+        Ok(vec![r(11 * 512, 19 * 512), r(51 * 512, 5 * 512)])
+    );
+}
+
 #[test]
 fn apm_three_entries_with_free() {
     let img = apm_image();
@@ -638,6 +724,63 @@ mod gpt_reads {
                 assert_eq!(got, expected_ranges(l));
             }
         }
+    }
+
+    /// Rewrites the primary header and array so `LastUsableLBA` is `last_usable` and entry 0 ends at `end0`, with valid
+    /// CRCs: the primary then describes entries that need not lie on the disk. The backup is untouched.
+    fn primary_claiming(l: Layout, last_usable: u64, end0: u64) -> Vec<u8> {
+        let mut img = disk(l);
+        let mut array = vec![0u8; l.count as usize * 128];
+        put(&mut array, 0, &entry(l.first, end0, 0x21));
+        put(&mut array, 128, &entry(l.first + 4, l.first + 6, 0x22));
+        let crc = crc_reference(&array);
+        put(&mut img, 2 * l.bs, &array);
+        header(&mut img, Layout { last_usable, ..l }, 1, l.last, 2, crc);
+        img
+    }
+
+    #[test]
+    fn a_primary_whose_usable_range_leaves_the_disk_gives_way_to_the_backup() {
+        // UEFI 5.3.1/5.3.2 (docs/sources.md, 2026-12-16): the backup array lies after LastUsableLBA and before the
+        // backup header, so LastUsableLBA <= last - 2 for either copy. Hand-built images. Before the check, the
+        // primary was chosen and its entry running past the disk failed the whole read with Range(PastEnd).
+        for l in [full_512(), full_4096()] {
+            for last_usable in [l.last - 1, l.last, l.last + 40, u64::MAX] {
+                let img = primary_claiming(l, last_usable, last_usable.min(l.last + 20));
+                let t = read_gpt(&img[..], l.bs, GptCaps::default()).unwrap();
+                assert_eq!(t.used, Used::BackupOnly, "bs {} lu {last_usable}", l.bs);
+                assert_eq!(
+                    t.primary_fault,
+                    Some(GptError::LastUsableOutOfRange),
+                    "bs {} lu {last_usable}",
+                    l.bs
+                );
+                assert_eq!(t.backup_fault, None);
+                let got: Vec<_> = t
+                    .partitions
+                    .iter()
+                    .map(|(_, r)| (r.offset, r.len))
+                    .collect();
+                assert_eq!(got, expected_ranges(l));
+            }
+            // The largest value that still leaves one block for the backup array is accepted by the check.
+            let img = primary_claiming(l, l.last - 2, l.first + 2);
+            let t = read_gpt(&img[..], l.bs, GptCaps::default()).unwrap();
+            assert_eq!(t.used, Used::Primary, "bs {}", l.bs);
+            assert_eq!(t.primary_fault, None);
+        }
+        // Both copies claiming it: no valid GPT, not a range error.
+        let l = full_512();
+        let mut img = primary_claiming(l, l.last - 1, l.first + 2);
+        let bo = usize::try_from(l.last).unwrap() * l.bs;
+        img[bo + 48..bo + 56].copy_from_slice(&(l.last - 1).to_le_bytes());
+        let mut hdr = img[bo..bo + l.bs].to_vec();
+        super::common::seal_header(&mut hdr);
+        img[bo..bo + l.bs].copy_from_slice(&hdr);
+        assert_eq!(
+            read_gpt(&img[..], l.bs, GptCaps::default()).unwrap_err(),
+            ReadError::Gpt(GptError::NoValidGpt)
+        );
     }
 
     #[test]

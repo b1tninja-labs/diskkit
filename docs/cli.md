@@ -70,7 +70,7 @@ Strings are JSON-escaped; control characters and 0x7f are written as `\u00xx`.
 
 A header line (kind, block size, disk bytes); for GPT a line with the copy used and whether the copies agree (`yes`,
 `no`, `n/a`); one `note:` line per note; then, when there are partitions, the header row and one row each. Numbers are
-right aligned. A `type` or `name` cell has every control character replaced by `?` and is cut at 64 characters (the last
+right aligned. A `type` or `name` cell has every control character, every Unicode bidirectional control (U+200E, U+200F, U+061C, U+202A to U+202E, U+2066 to U+2069) and U+2028 and U+2029 replaced by `?` and is cut at 64 characters (the last
 becomes `~`), so a hostile name cannot move the cursor or inject escape sequences. The table lists at most 1024 rows.
 
 ### Exit codes

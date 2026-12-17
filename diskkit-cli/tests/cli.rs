@@ -355,6 +355,72 @@ fn json_escapes_and_the_table_sanitises_names() {
 }
 
 #[test]
+fn the_table_replaces_bidirectional_and_separator_characters() {
+    // A name can carry these to reorder or split the row around it; none is a control character.
+    let spoof = [
+        '\u{200E}', '\u{200F}', '\u{061C}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}',
+        '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{2028}', '\u{2029}',
+    ];
+    for c in spoof {
+        let r = Report {
+            outcome: Outcome::Ok,
+            kind: "apm",
+            block_size: Some(512),
+            disk_bytes: 1,
+            partitions: vec![Part {
+                offset: 0,
+                len: 1,
+                kind: Some(format!("t{c}t")),
+                name: Some(format!("a{c}b")),
+            }],
+            gpt: None,
+            notes: vec![format!("n{c}n")],
+        };
+        let t = r.render_table();
+        assert!(!t.contains(c), "U+{:04X} survived: {t:?}", c as u32);
+        assert!(
+            t.contains("a?b") && t.contains("t?t") && t.contains("n?n"),
+            "{t:?}"
+        );
+    }
+    // Ordinary non-ASCII text is kept.
+    let r = Report {
+        outcome: Outcome::Ok,
+        kind: "apm",
+        block_size: Some(512),
+        disk_bytes: 1,
+        partitions: vec![Part {
+            offset: 0,
+            len: 1,
+            kind: None,
+            name: Some("Dätenträger \u{05D0}".into()),
+        }],
+        gpt: None,
+        notes: vec![],
+    };
+    assert!(r.render_table().contains("Dätenträger \u{05D0}"));
+}
+
+#[test]
+fn overlapping_logical_partitions_are_exit_three() {
+    // Extended 0x05 at blocks 32..48 whose EBR (block 32) holds a logical starting on the EBR itself.
+    let mut img = mbr_image();
+    put(&mut img, 446 + 16 + 4, &[0x05]);
+    put(&mut img, 446 + 16 + 8, &32u32.to_le_bytes());
+    put(&mut img, 446 + 16 + 12, &16u32.to_le_bytes());
+    let ebr = 32 * 512;
+    put(&mut img, ebr + 446 + 4, &[0x82]);
+    put(&mut img, ebr + 446 + 8, &0u32.to_le_bytes());
+    put(&mut img, ebr + 446 + 12, &4u32.to_le_bytes());
+    put(&mut img, ebr + 510, &[0x55, 0xAA]);
+    let d = Dir::new("ebrcover");
+    let p = d.write("o.img", &img);
+    let (code, text) = json(&p);
+    assert_eq!(code, 3, "{text}");
+    assert!(text.contains("covers an EBR"), "{text}");
+}
+
+#[test]
 fn more_than_the_cap_of_partitions_is_truncated() {
     // 2000 APM entries would exceed the default map cap of 4096 blocks only at 4097; use 1100 entries.
     let n = 1100usize;

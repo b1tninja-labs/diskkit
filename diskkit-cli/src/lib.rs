@@ -111,12 +111,29 @@ fn json_opt_str(out: &mut String, s: Option<&str>) {
     }
 }
 
-/// A table cell: control characters replaced by `?`, cut to [`MAX_CELL_CHARS`] characters.
+/// Unicode characters that reorder or re-flow the text around them: the bidirectional marks and embeddings
+/// (U+200E, U+200F, U+061C, U+202A to U+202E, U+2066 to U+2069) and the line and paragraph separators (U+2028, U+2029).
+/// None of them is a control character for [`char::is_control`], so a partition name could use them to spoof a row.
+const fn is_spoofing(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
+/// A table cell: control characters and the bidirectional and line-separator characters of [`is_spoofing`] replaced
+/// by `?`, cut to [`MAX_CELL_CHARS`] characters.
 fn cell(s: &str) -> String {
     let mut out: String = s
         .chars()
         .take(MAX_CELL_CHARS)
-        .map(|c| if c.is_control() { '?' } else { c })
+        .map(|c| {
+            if c.is_control() || is_spoofing(c) {
+                '?'
+            } else {
+                c
+            }
+        })
         .collect();
     if s.chars().count() > MAX_CELL_CHARS {
         out.pop();

@@ -288,33 +288,47 @@ impl Header {
     /// with `end + 1 == start` are adjacent, not overlapping; identical ranges, containment and a shared single block
     /// all overlap. Unused entries (all-zero type GUID) are skipped.
     ///
-    /// Cost: O(n^2) entry reads for `n` slots, nothing allocated; `n` is bounded by `max_bytes / SizeOfPartitionEntry`
-    /// because the array range is checked as in [`Header::entries`] before the scan starts. The first error met in
-    /// scan order wins, whether an entry error or an overlap.
+    /// Cost: O(n log n) for `n` slots: each slot is parsed once, the used ranges are sorted by `StartingLBA` and
+    /// compared against the running maximum of `EndingLBA`. One `Vec` of at most `n` triples is allocated; `n` is
+    /// bounded by `max_bytes / SizeOfPartitionEntry` because the array range is checked as in [`Header::entries`]
+    /// before anything is allocated.
+    ///
+    /// Error order: every slot is parsed first, so an entry error (in slot order) wins over any overlap. Earlier
+    /// versions scanned pairs and could report an overlap in low slots before an entry error in a later slot. With
+    /// several overlapping pairs, the pair named is the one the sorted scan meets first (smaller index in `first`),
+    /// not necessarily the lowest slot pair.
     ///
     /// # Errors
     /// The errors of [`Header::entries`]; any error the entry parser reports ([`Error::EntryOutOfRange`]); and
-    /// [`Error::Overlap`] naming the array indices of the first overlapping pair found.
+    /// [`Error::Overlap`] naming the array indices of an overlapping pair.
     pub fn check_no_overlap(&self, array: &[u8], max_bytes: usize) -> Result<(), Error> {
         let entries = self.entries(array, max_bytes)?;
         let (bytes, size) = (entries.bytes, entries.size);
-        let slot = |i: usize| -> Result<Option<Entry>, Error> {
+        let count = bytes.len() / size;
+        // (starting LBA, ending LBA, slot index), used entries only.
+        let mut used: Vec<(u64, u64, usize)> = Vec::new();
+        for i in 0..count {
             let start = i.checked_mul(size).ok_or(Error::ArrayTruncated)?;
             let end = start.checked_add(size).ok_or(Error::ArrayTruncated)?;
             let raw = bytes.get(start..end).ok_or(Error::ArrayTruncated)?;
-            Entry::parse(raw, entries.first, entries.last)
-        };
-        let count = bytes.len() / size;
-        for i in 0..count {
-            let Some(a) = slot(i)? else { continue };
-            for j in (i + 1)..count {
-                let Some(b) = slot(j)? else { continue };
-                if a.starting_lba <= b.ending_lba && b.starting_lba <= a.ending_lba {
+            if let Some(e) = Entry::parse(raw, entries.first, entries.last)? {
+                used.push((e.starting_lba, e.ending_lba, i));
+            }
+        }
+        used.sort_unstable();
+        // The entry with the largest ending LBA among those already passed.
+        let mut reach: Option<(u64, usize)> = None;
+        for &(start, end, i) in &used {
+            if let Some((max_end, j)) = reach {
+                if start <= max_end {
                     return Err(Error::Overlap {
-                        first: i,
-                        second: j,
+                        first: i.min(j),
+                        second: i.max(j),
                     });
                 }
+            }
+            if reach.is_none_or(|(max_end, _)| end > max_end) {
+                reach = Some((end, i));
             }
         }
         Ok(())

@@ -1,5 +1,5 @@
 //! Apple Partition Map (`apm.*`, M2).
-//! Stubs for rows not built are `#[ignore]`d with their ROADMAP.md row id; they are filled in when the row is built,
+//! A row not built would get an `#[ignore]`d stub named for its ROADMAP.md row id, filled in when the row is built,
 //! never deleted.
 //!
 //! Every image below is hand-built from `docs/sources.md` (the `Block0` and `dpme` structures of Apple's

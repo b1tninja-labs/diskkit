@@ -1,7 +1,8 @@
 //! Hand-built images shared by the probe tests. None of the specifications gives a test vector, so every byte here is
 //! placed from the offsets in `docs/sources.md` (UEFI 2.10 Tables 5.1, 5.2, 5.3, 5.4, 5.5; Inside Macintosh Devices-126).
-//! Integers are little-endian for MBR and GPT and big-endian for APM: those are the unverified assumptions of
-//! `mbr::lba_field`, `gpt::le_*` and `apm::be*`, pinned here, not proven.
+//! Integers are little-endian for MBR and GPT and big-endian for APM, as `mbr::lba_field`, `gpt::le_*` and `apm::be*`
+//! read them: MBR from util-linux code and an `sfdisk`-written image, GPT from a real Windows-written disk, APM from
+//! Apple's `IOApplePartitionScheme` source (`docs/sources.md`); no specification states any of the three.
 #![allow(dead_code)]
 
 pub mod gpt4096;

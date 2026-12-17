@@ -1,7 +1,8 @@
 //! MBR (`mbr.*`, M2).
 //! Every image is hand-built from `docs/sources.md` (UEFI 2.10 Tables 5.1 and 5.2): none of the specifications gives a
-//! test vector. The LBA fields are written little-endian, which `docs/sources.md` lists as unverified, so these tests
-//! pin the assumption in `mbr::lba_field` and do not prove it.
+//! test vector. No specification states the byte order of the LBA fields; little-endian comes from util-linux code
+//! (`pt-mbr.h`) and from an `sfdisk`-written image (`docs/sources.md`, Second pass and sfdisk check), so these tests
+//! pin that reading in `mbr::lba_field`, backed by an implementation rather than a specification.
 
 use diskkit::mbr::{
     Error, ExtendedError, ExtendedWalker, Kind, OS_TYPE_PROTECTIVE, Sector, Step, is_extended_type,
@@ -88,7 +89,7 @@ fn record_fields_at_offsets() {
     assert_eq!(r.starting_chs, [0x01, 0x02, 0x03]);
     assert_eq!(r.os_type, 0x83);
     assert_eq!(r.ending_chs, [0x04, 0x05, 0x06]);
-    // Little-endian assumption (docs/sources.md: unverified).
+    // Little-endian, from util-linux code and an sfdisk-written image (docs/sources.md); no specification states it.
     assert_eq!(r.starting_lba, 0x0403_0201);
     assert_eq!(r.size_in_lba, 0x0030_2010);
     assert!(r.is_used());
@@ -323,6 +324,22 @@ fn extended_partitions() {
     let got = walk(8, &three_links()).unwrap();
     // 1000 + 63, 1300 + 63, 1600 + 63: record 1 is relative to its own EBR, the link to the extended start.
     assert_eq!(got, [(1063, 100), (1363, 100), (1663, 100)]);
+    // The OS type of each logical partition is the one in its own record 1, not the link's (0x05) or a constant.
+    let sectors = three_links();
+    let mut w = ExtendedWalker::new(EXT_START, EXT_SIZE, 8).unwrap();
+    let mut types = Vec::new();
+    while let Some(lba) = w.next_lba() {
+        let sector = &sectors.iter().find(|(l, _)| *l == lba).unwrap().1;
+        if let Step::Logical(l) = w.next(sector).unwrap() {
+            types.push(l.os_type);
+        }
+    }
+    assert_eq!(types, [0x83, 0x83, 0x07]);
+    // The extended range is 1000..2000. A logical partition ending exactly at 2000 fits; one sector more is refused.
+    let fits = [(1000, ebr(Some((0x83, 1, 999)), None))];
+    assert_eq!(walk(8, &fits), Ok(vec![(1001, 999)]));
+    let over = [(1000, ebr(Some((0x83, 1, 1000)), None))];
+    assert_eq!(walk(8, &over), Err(ExtendedError::LogicalOutOfRange));
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! Probe (`probe.*`, M2). Every image is hand-built with `tests/common` from docs/sources.md (UEFI 2.10 Tables 5.1 to
-//! 5.5, Inside Macintosh Devices-126): no specification gives a test vector. Byte orders are the unverified
-//! assumptions of the parsers the probe calls, so these tests pin them and do not prove them.
+//! 5.5, Inside Macintosh Devices-126): no specification gives a test vector. The byte orders are those of the parsers
+//! the probe calls: APM big-endian from Apple's `IOApplePartitionScheme` source, GPT little-endian from a real
+//! Windows-written disk, MBR little-endian from util-linux code and an `sfdisk`-written image (`docs/sources.md`).
 
 use diskkit::probe::{Defect, Kind, Protection, check_protective, probe_block_size, probe_kind};
 
@@ -54,7 +55,7 @@ fn gpt_before_mbr() {
 
 #[test]
 fn apm_detected() {
-    // No 0xAA55 in block 0 (the sbSIGWord value is unverified, so block 0 is only checked for that signature) and a
+    // No 0xAA55 in block 0 (`sbSIGWord` is $4552 per Inside Macintosh Devices-125 and `IOApplePartitionScheme`) and a
     // partition map entry at block 1.
     let mut block0 = [0u8; 512];
     block0[..2].copy_from_slice(b"ER");

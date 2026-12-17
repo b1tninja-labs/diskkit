@@ -32,9 +32,10 @@ registered the project. `cargo test` reports the `#[ignore]` stubs as ignored; t
 
 ## Invariants
 
-1. **No layout, field value or section number from memory.** None of the three specifications is in the corpus
-   (`D:\reference`): the UEFI 2.10 GPT chapter and Apple's Inside Macintosh: Devices were read from the publishers' web
-   pages (`docs/sources.md`). Cite the section in `docs/sources.md` in the same change as the row that uses it. A fact
+1. **No layout, field value or section number from memory.** Only UEFI is in the corpus
+   (the `primarysource` `uefi_*` tools, UEFI 2.11 imported; rows cite 2.10 and `docs/sources.md` says which sections were
+   re-read). Apple's Inside Macintosh: Devices and the MBR sources were read from the publishers' web pages and code
+   (`docs/sources.md`). Cite the section in `docs/sources.md` in the same change as the row that uses it. A fact
    listed there as unverified blocks the row that needs it until a source states it. `D:\code\partwire`
    (the Python GPT reader) is a pointer, never the authority.
 2. **Sans-I/O and read-only.** The caller supplies bytes through `ByteSource`; the crate never opens a file, repairs a

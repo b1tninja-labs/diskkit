@@ -801,7 +801,8 @@ fn check_no_overlap_scales_to_the_largest_arrays() {
     // gpt.overlap, audit finding: the pair scan re-parsed entries in its inner loop, 99 s in a debug build for 8192
     // disjoint entries. Hand-built: slot s holds blocks 34 + 10k ..= 43 + 10k, with k a scrambled rank.
     const N: usize = 8192;
-    let h = big_header(N as u32, 34 + 10 * N as u64);
+    const N64: u64 = 8192;
+    let h = big_header(8192, 34 + 10 * N64);
     let mut a = vec![0u8; N * 128];
     for (slot, k) in scrambled(N).into_iter().enumerate() {
         let start = 34 + 10 * k as u64;
@@ -830,7 +831,8 @@ fn check_no_overlap_scales_to_the_largest_arrays() {
 #[test]
 fn check_no_overlap_finds_every_shape_in_any_slot_order() {
     // Every pair is tried in both slot orders, with a disjoint bystander between them in slot order.
-    let shapes: [((u64, u64), (u64, u64), bool); 8] = [
+    type Span = (u64, u64);
+    let shapes: [(Span, Span, bool); 8] = [
         ((40, 99), (40, 99), true),    // identical
         ((40, 199), (100, 120), true), // nested
         ((40, 199), (40, 120), true),  // nested, shared start

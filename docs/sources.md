@@ -383,3 +383,22 @@ What these bytes show of what `sfdisk` writes:
 What it does not settle: this is the same project whose source was read for these rules (Second pass), so it is evidence
 of what util-linux writes, not an independent source or a specification. No Windows-written extended partition, no
 0x85 container, no CHS field and no APM map was checked.
+
+## LastUsableLBA against the backup copy and the disk (2026-12-16)
+
+Read with `uefi_read` from UEFI 2.11: section 5.3.1 (GPT overview) and section 5.3.2 (GPT Header, Table 5.5). What they
+state and what was built from it:
+
+- The backup header is in the last LBA; the backup entry array "must be located after the Last Usable LBA and end before
+  the backup GPT Header" (5.3.1). The array has at least one block, so `LastUsableLBA + 2 <= last LBA` for the backup
+  copy; the primary header carries the same `LastUsableLBA` and the same constraint, so `gpt::check_copy` applies it to
+  both copies (`Error::LastUsableOutOfRange`). A primary whose `LastUsableLBA` is on or past the backup header, or past
+  the disk, is refused, and `read_gpt` then uses the backup instead of failing on a range error after the choice.
+- Not implemented: the sentence "A minimum of 16,384 bytes of space must be reserved for the GPT Partition Entry Array"
+  (5.3.1) would give `LastUsableLBA + 1 + ceil(16384 / block size) <= last LBA`. It is a reservation, not a size the
+  array must have, the hand-built fixtures of this crate carry smaller arrays, and no claim is made here about disks
+  that hold less. Likewise not implemented: `FirstUsableLBA >= 34` (512-byte blocks) or `>= 6` (4096-byte blocks), which
+  5.3.1 also states, and any relation between `FirstUsableLBA` and the primary array beyond the existing one.
+- 5.3.2 says nothing further about `LastUsableLBA` or the disk size. No other rule was derived. `read_gpt` has no
+  separate fallback for an entry that runs past the disk: entries are already confined to `FirstUsableLBA..=LastUsableLBA`,
+  which the check above keeps inside the disk, so such an entry cannot reach the range conversion.

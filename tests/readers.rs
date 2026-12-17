@@ -133,7 +133,10 @@ mod common;
 /// 200-block disk: one extended primary at blocks 10..160, then EBR sectors at the given absolute LBAs, each as
 /// `(ebr_lba, logical (rel_start, size), link (abs lba, size))`. Hand-built from docs/sources.md (second pass): record 1
 /// is relative to its EBR, record 2 to the extended partition start. The overlap rule itself is this project's own.
-fn ext_image(ebrs: &[(u64, Option<(u32, u32)>, Option<(u64, u32)>)]) -> Vec<u8> {
+/// One EBR of [`ext_image`]: its LBA, record 1 `(relative start, size)` and the link `(absolute LBA, size)`.
+type Ebr = (u64, Option<(u32, u32)>, Option<(u64, u32)>);
+
+fn ext_image(ebrs: &[Ebr]) -> Vec<u8> {
     let mut d = vec![0u8; 512 * 200];
     let mut m = common::blank_mbr();
     common::put_record(&mut m, 0, 0x05, 10, 150);
@@ -144,9 +147,10 @@ fn ext_image(ebrs: &[(u64, Option<(u32, u32)>, Option<(u64, u32)>)]) -> Vec<u8> 
             common::put_record(&mut e, 0, 0x83, rel, size);
         }
         if let Some((abs, size)) = link {
-            common::put_record(&mut e, 1, 0x05, (abs - 10) as u32, size);
+            common::put_record(&mut e, 1, 0x05, u32::try_from(abs - 10).unwrap(), size);
         }
-        d[lba as usize * 512..(lba as usize + 1) * 512].copy_from_slice(&e);
+        let o = usize::try_from(lba).unwrap() * 512;
+        d[o..o + 512].copy_from_slice(&e);
     }
     d
 }
@@ -719,6 +723,63 @@ mod gpt_reads {
                 assert_eq!(got, expected_ranges(l));
             }
         }
+    }
+
+    /// Rewrites the primary header and array so `LastUsableLBA` is `last_usable` and entry 0 ends at `end0`, with valid
+    /// CRCs: the primary then describes entries that need not lie on the disk. The backup is untouched.
+    fn primary_claiming(l: Layout, last_usable: u64, end0: u64) -> Vec<u8> {
+        let mut img = disk(l);
+        let mut array = vec![0u8; l.count as usize * 128];
+        put(&mut array, 0, &entry(l.first, end0, 0x21));
+        put(&mut array, 128, &entry(l.first + 4, l.first + 6, 0x22));
+        let crc = crc_reference(&array);
+        put(&mut img, 2 * l.bs, &array);
+        header(&mut img, Layout { last_usable, ..l }, 1, l.last, 2, crc);
+        img
+    }
+
+    #[test]
+    fn a_primary_whose_usable_range_leaves_the_disk_gives_way_to_the_backup() {
+        // UEFI 5.3.1/5.3.2 (docs/sources.md, 2026-12-16): the backup array lies after LastUsableLBA and before the
+        // backup header, so LastUsableLBA <= last - 2 for either copy. Hand-built images. Before the check, the
+        // primary was chosen and its entry running past the disk failed the whole read with Range(PastEnd).
+        for l in [full_512(), full_4096()] {
+            for last_usable in [l.last - 1, l.last, l.last + 40, u64::MAX] {
+                let img = primary_claiming(l, last_usable, last_usable.min(l.last + 20));
+                let t = read_gpt(&img[..], l.bs, GptCaps::default()).unwrap();
+                assert_eq!(t.used, Used::BackupOnly, "bs {} lu {last_usable}", l.bs);
+                assert_eq!(
+                    t.primary_fault,
+                    Some(GptError::LastUsableOutOfRange),
+                    "bs {} lu {last_usable}",
+                    l.bs
+                );
+                assert_eq!(t.backup_fault, None);
+                let got: Vec<_> = t
+                    .partitions
+                    .iter()
+                    .map(|(_, r)| (r.offset, r.len))
+                    .collect();
+                assert_eq!(got, expected_ranges(l));
+            }
+            // The largest value that still leaves one block for the backup array is accepted by the check.
+            let img = primary_claiming(l, l.last - 2, l.first + 2);
+            let t = read_gpt(&img[..], l.bs, GptCaps::default()).unwrap();
+            assert_eq!(t.used, Used::Primary, "bs {}", l.bs);
+            assert_eq!(t.primary_fault, None);
+        }
+        // Both copies claiming it: no valid GPT, not a range error.
+        let l = full_512();
+        let mut img = primary_claiming(l, l.last - 1, l.first + 2);
+        let bo = usize::try_from(l.last).unwrap() * l.bs;
+        img[bo + 48..bo + 56].copy_from_slice(&(l.last - 1).to_le_bytes());
+        let mut hdr = img[bo..bo + l.bs].to_vec();
+        super::common::seal_header(&mut hdr);
+        img[bo..bo + l.bs].copy_from_slice(&hdr);
+        assert_eq!(
+            read_gpt(&img[..], l.bs, GptCaps::default()).unwrap_err(),
+            ReadError::Gpt(GptError::NoValidGpt)
+        );
     }
 
     #[test]

@@ -55,6 +55,9 @@ pub enum Error {
     /// The entry array is not between the primary header and `FirstUsableLBA`, or between `LastUsableLBA` and the
     /// backup header (or its block arithmetic overflows).
     ArrayMisplaced,
+    /// `LastUsableLBA` leaves no block between itself and the backup header (the last LBA) for the backup entry array
+    /// that UEFI 5.3.1 puts there: the usable range runs into the backup header, or past the disk.
+    LastUsableOutOfRange,
     /// The caller supplied no bytes for this copy, or the disk or block size is too small to hold one.
     CopyAbsent,
     /// Neither header is valid: there is no GPT (UEFI 2.10 5.3.2). [`examine`] reports why each copy failed.
@@ -96,6 +99,9 @@ impl fmt::Display for Error {
             Self::ArrayMisplaced => {
                 f.write_str("partition entry array is not between the header and the usable range")
             }
+            Self::LastUsableOutOfRange => f.write_str(
+                "LastUsableLBA leaves no block for the backup entry array before the backup header",
+            ),
             Self::CopyAbsent => f.write_str("no bytes were supplied for this GPT copy"),
             Self::NoValidGpt => f.write_str("neither GPT header is valid"),
         }
@@ -531,10 +537,21 @@ fn check_copy(
         Role::Primary => h.partition_entry_lba > h.my_lba && end <= h.first_usable_lba,
         Role::Backup => h.partition_entry_lba > h.last_usable_lba && end <= h.my_lba,
     };
-    if placed {
+    if !placed {
+        return Err(Error::ArrayMisplaced);
+    }
+    // UEFI 5.3.1: the backup array lies after `LastUsableLBA` and ends before the backup header (the last LBA), so at
+    // least one block lies between them. Applied to both copies: the primary names no backup array, but its
+    // `LastUsableLBA` must still leave that block (and so lie inside the disk). The 16,384-byte reservation of the
+    // same section is not enforced (docs/sources.md, 2026-12-16): it is a reservation, not a size the array must have.
+    let room = h
+        .last_usable_lba
+        .checked_add(2)
+        .is_some_and(|end| end <= last);
+    if room {
         Ok(h)
     } else {
-        Err(Error::ArrayMisplaced)
+        Err(Error::LastUsableOutOfRange)
     }
 }
 

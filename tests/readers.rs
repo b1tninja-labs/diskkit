@@ -1,8 +1,9 @@
 //! `read_mbr` and `read_apm`: readers that pull their own sectors from a `ByteSource` (`core.hostile`, `part.slice`).
 //!
 //! Every image below is hand-built from `docs/sources.md`; none comes from a real disk. The MBR byte order
-//! (little-endian) is from util-linux code, the extended-partition rules are from secondary sources, and the APM byte
-//! order (big-endian) is an unverified assumption, so these tests pin the crate's assumptions, not facts.
+//! (little-endian) is from util-linux code and an `sfdisk`-written image, the extended-partition rules are from
+//! secondary sources, and the APM byte order (big-endian) and `sbSIGWord` ($4552) are from Apple's
+//! `IOApplePartitionScheme` source (`docs/sources.md`); no Apple-written image has been read.
 
 use core::cell::Cell;
 use diskkit::mbr::ExtendedError;

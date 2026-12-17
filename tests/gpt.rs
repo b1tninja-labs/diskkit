@@ -1,5 +1,6 @@
 //! GUID Partition Table (`gpt.*`, M1). Layouts: docs/sources.md.
-//! Stubs only: each is `#[ignore]`d with its ROADMAP.md row id and is filled in when the row is built, never deleted.
+//! Every row of this milestone is built; a row that is not gets an `#[ignore]`d stub named for its ROADMAP.md row id,
+//! filled in when the row is built, never deleted.
 
 use diskkit::Guid;
 use diskkit::gpt::{Attributes, Copy, Entry, Error, Header, Used, examine, select};
@@ -9,8 +10,9 @@ use diskkit::probe::{
 
 mod common;
 
-// Every image below is hand-built from docs/sources.md (UEFI 2.10 Tables 5.5 and 5.6 offsets); the integer byte order
-// is the unverified little-endian assumption, so these tests state that assumption, they do not confirm it.
+// Every image below is hand-built from docs/sources.md (UEFI 2.10 Tables 5.5 and 5.6 offsets). The integer byte order
+// (little-endian) and the CRC-32 variant are settled by a real Windows-written disk (docs/sources.md, Real-image check;
+// `tests/real_image.rs`), not by the specification, which states neither.
 const BLOCK: usize = 512;
 const ESP: [u8; 16] = [
     0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B,
@@ -795,6 +797,33 @@ fn attribute_bits_split() {
     assert_eq!(Attributes(1 << 48).undefined_bits(), 0);
     assert_eq!(Attributes(0x8001_0000_0000_0000).type_specific(), 0x8001);
     assert_eq!(Attributes(1 << 47).type_specific(), 0);
+}
+
+#[test]
+fn undefined_attribute_bits_are_reported_not_refused() {
+    // Table 5.8 (docs/sources.md): bits 3 to 47 are undefined and "must be zero"; this crate reports them and keeps
+    // reading. Hand-built entries: bit 3, bit 47 and a mix with the named bits and the type-specific bits.
+    let h = Header::parse(&header_block(), 1).unwrap();
+    for (attrs, undefined) in [
+        (1u64 << 3, 1u64),
+        (1 << 47, 1 << 44),
+        (0xFFFF_FFFF_FFF8, (1 << 45) - 1),
+        (0x8000_0000_0000_0005 | (1 << 20), 1 << 17),
+    ] {
+        let mut a = array(128, 128);
+        put(&mut a, 48, &attrs.to_le_bytes());
+        let got: Vec<Entry> = h
+            .entries(&a, 1 << 20)
+            .unwrap()
+            .map(|e| e.expect("an entry with undefined attribute bits is accepted"))
+            .collect();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].attributes, Attributes(attrs));
+        assert_eq!(got[0].attributes.undefined_bits(), undefined, "{attrs:#x}");
+        assert!(got[0].attributes.undefined_bits() != 0);
+        // The rest of the entry is read as usual.
+        assert_eq!((got[0].starting_lba, got[0].ending_lba), (40, 99));
+    }
 }
 
 // The four tests below build their images with `tests/common` (hand-built from docs/sources.md; no specification gives

@@ -334,8 +334,8 @@ pub struct Entry {
     pub ending_lba: u64,
     /// The attribute field.
     pub attributes: Attributes,
-    /// `PartitionName` as the 36 raw 16-bit units on disk. They are not claimed to be valid UTF-16
-    /// (unverified in docs/sources.md).
+    /// `PartitionName` as the 36 raw 16-bit units on disk. The type is `CHAR16` and UEFI 2.10 Table 2.3 makes strings
+    /// UCS-2 unless stated otherwise (docs/sources.md, Second pass), so the units are not claimed to be valid UTF-16.
     pub name: [u16; 36],
 }
 

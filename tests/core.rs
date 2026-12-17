@@ -295,22 +295,267 @@ fn truncation_and_bitflip_sweep_never_panics() {
     }
 }
 
+/// True when a raw string (`r"`, `r#`, `br"`, `br#`) starts at `i` and is not the tail of an identifier.
+fn is_raw_string_start(c: &[char], i: usize) -> bool {
+    if i > 0 && (c[i - 1].is_alphanumeric() || c[i - 1] == '_') {
+        return false;
+    }
+    let mut j = i + 1;
+    match c[i] {
+        'r' => {}
+        'b' if c.get(j) == Some(&'r') => j += 1,
+        _ => return false,
+    }
+    while c.get(j) == Some(&'#') {
+        j += 1;
+    }
+    c.get(j) == Some(&'"')
+}
+
+/// The source with comments and string and character literals blanked out, so a word in a doc comment or a message
+/// cannot match and a word in code cannot hide behind either. Line structure is kept. Handles nested block comments,
+/// raw strings (`r#"..."#`, `br"..."`), escapes, and tells a lifetime from a character literal.
+fn strip_comments_and_literals(src: &str) -> String {
+    let c: Vec<char> = src.chars().collect();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    let blank = |out: &mut String, ch: char| out.push(if ch == '\n' { '\n' } else { ' ' });
+    while i < c.len() {
+        let ch = c[i];
+        let next = c.get(i + 1).copied();
+        if ch == '/' && next == Some('/') {
+            while i < c.len() && c[i] != '\n' {
+                i += 1;
+            }
+        } else if ch == '/' && next == Some('*') {
+            let mut depth = 0;
+            while i < c.len() {
+                if c[i] == '/' && c.get(i + 1) == Some(&'*') {
+                    depth += 1;
+                    i += 2;
+                } else if c[i] == '*' && c.get(i + 1) == Some(&'/') {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    blank(&mut out, c[i]);
+                    i += 1;
+                }
+            }
+            out.push(' ');
+        } else if is_raw_string_start(&c, i) {
+            let mut j = i + 1;
+            if ch == 'b' {
+                j += 1;
+            }
+            let mut hashes = 0;
+            while c[j] == '#' {
+                hashes += 1;
+                j += 1;
+            }
+            j += 1; // the opening quote
+            loop {
+                if j >= c.len() {
+                    break;
+                }
+                if c[j] == '"' && (0..hashes).all(|k| c.get(j + 1 + k) == Some(&'#')) {
+                    j += 1 + hashes;
+                    break;
+                }
+                j += 1;
+            }
+            out.push(' ');
+            i = j;
+        } else if ch == '"' {
+            i += 1;
+            while i < c.len() && c[i] != '"' {
+                if c[i] == '\\' {
+                    i += 1;
+                }
+                i += 1;
+            }
+            i += 1;
+            out.push(' ');
+        } else if ch == '\'' {
+            // `'\n'` and `'x'` are literals; `'a` (no closing quote two on) is a lifetime or label.
+            if next == Some('\\') {
+                i += 2;
+                while i < c.len() && c[i] != '\'' {
+                    i += 1;
+                }
+                i += 1;
+                out.push(' ');
+            } else if c.get(i + 2) == Some(&'\'') {
+                i += 3;
+                out.push(' ');
+            } else {
+                out.push(ch);
+                i += 1;
+            }
+        } else {
+            out.push(ch);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Identifiers, `::`, and every other non-space character as its own token.
+fn tokens(stripped: &str) -> Vec<String> {
+    let c: Vec<char> = stripped.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < c.len() {
+        if c[i].is_alphanumeric() || c[i] == '_' {
+            let s = i;
+            while i < c.len() && (c[i].is_alphanumeric() || c[i] == '_') {
+                i += 1;
+            }
+            out.push(c[s..i].iter().collect());
+        } else if c[i] == ':' && c.get(i + 1) == Some(&':') {
+            out.push("::".to_string());
+            i += 2;
+        } else {
+            if !c[i].is_whitespace() {
+                out.push(c[i].to_string());
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Standard-library modules that reach the outside world. `fs`, `io`, `path` and `os` are allowed in the adapter only.
+const DENIED_MODULES: [&str; 9] = [
+    "fs", "io", "net", "path", "process", "env", "time", "thread", "os",
+];
+const ADAPTER_MODULES: [&str; 4] = ["fs", "io", "path", "os"];
+/// Words that are refused wherever they appear as a whole identifier in code.
+const DENIED_WORDS: [&str; 10] = [
+    "unsafe",
+    "SystemTime",
+    "Instant",
+    "rand",
+    "TcpStream",
+    "TcpListener",
+    "UdpSocket",
+    "Command",
+    "Stdin",
+    "Stdout",
+];
+/// Refused outside the adapter.
+const FILE_WORDS: [&str; 2] = ["File", "OpenOptions"];
+
+/// What in `src` (a file's text) breaks the no-I/O rule; `adapter` is true for `src/file.rs` only.
+fn io_violations(src: &str, adapter: bool) -> Vec<String> {
+    let toks = tokens(&strip_comments_and_literals(src));
+    let mut found = Vec::new();
+    let check_module = |root: &str, module: &str, found: &mut Vec<String>| {
+        let allowed = adapter && ADAPTER_MODULES.contains(&module);
+        if DENIED_MODULES.contains(&module) && !allowed {
+            found.push(format!("{root}::{module}"));
+        }
+    };
+    for (i, t) in toks.iter().enumerate() {
+        let is_root = matches!(t.as_str(), "std" | "core" | "alloc");
+        let followed = toks.get(i + 1).map(String::as_str);
+        if is_root && followed == Some("::") {
+            match toks.get(i + 2).map(String::as_str) {
+                // `std::{fs as _, net as _}`: the first segment of every item at the top level of the braces.
+                Some("{") => {
+                    let mut depth = 0;
+                    let mut at_item_start = false;
+                    for tok in &toks[i + 2..] {
+                        match tok.as_str() {
+                            "{" => {
+                                depth += 1;
+                                at_item_start = depth == 1;
+                            }
+                            "}" => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                            "," => at_item_start = depth == 1,
+                            name => {
+                                if at_item_start {
+                                    if name == "self" {
+                                        found.push("std::{self}".to_string());
+                                    }
+                                    check_module(t, name, &mut found);
+                                }
+                                at_item_start = false;
+                            }
+                        }
+                    }
+                }
+                Some(module) => check_module(t, module, &mut found),
+                None => {}
+            }
+        } else if is_root && t == "std" {
+            // `use std as s;` or `use std::{self as s}` would hide every later path from this scan.
+            found.push("std used without a path".to_string());
+        }
+        if t == "extern" && followed == Some("crate") {
+            found.push("extern crate".to_string());
+        }
+        if DENIED_WORDS.contains(&t.as_str()) || (!adapter && FILE_WORDS.contains(&t.as_str())) {
+            found.push(t.clone());
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn is_clean(src: &str, adapter: bool) -> bool {
+    io_violations(src, adapter).is_empty()
+}
+
+#[test]
+fn io_scanner_catches_what_a_substring_grep_missed() {
+    // Each of these evaded the earlier substring check (or was not on its list).
+    for bad in [
+        "use std::{fs as _, net as _};",
+        "use std::{\n    io::{self, Read},\n    collections::HashMap,\n};",
+        "use ::std::process::Command;",
+        "fn f() { let _ = std :: env :: args(); }",
+        "use std::path::Path;",
+        "use std::time::Duration;",
+        "use core::time::Duration;",
+        "fn f() { let _ = File::open(\"x\"); }",
+        "use std as s;",
+        "use std::{self as s};",
+        "extern crate std;",
+        "unsafe fn f() {}",
+        "fn f() { let _ = Instant::now(); }",
+        "use std::fs::{read, write};",
+        // Raw string and comment just before the code do not hide it.
+        "const A: &str = r#\"x\"#; use std::net::TcpStream;",
+        "/* a */ use std::{collections::BTreeMap, thread};",
+    ] {
+        assert!(!io_violations(bad, false).is_empty(), "missed: {bad}");
+    }
+    // The adapter may name fs, io, path, os and File, and nothing else.
+    let adapter = "use std::fs::{File, OpenOptions};\nuse std::io;\nuse std::path::Path;\nuse std::os::unix::fs::FileExt;";
+    assert!(is_clean(adapter, true));
+    assert!(!is_clean(adapter, false));
+    assert!(!is_clean("use std::{fs, net};", true));
+    assert!(!is_clean("use std::env;", true));
+    // Words in comments, doc comments, string literals and lifetimes are not code.
+    let fine = "//! uses std::fs and unsafe\n/// std::net\n/* std::process /* nested */ unsafe */\n\
+                fn f<'a>(x: &'a str) -> &'a str { let _ = \"std::env unsafe\"; let _ = '\\''; let _ = 'x'; \
+                let _ = r#\"std::fs \" unsafe\"#; x }\nuse core::fmt;\nuse core::error::Error;";
+    assert_eq!(io_violations(fine, false), Vec::<String>::new());
+}
+
 #[test]
 fn core_has_no_io_and_no_unsafe() {
-    let forbidden = [
-        "std::fs",
-        "std::net",
-        "std::time",
-        "std::process",
-        "std::env",
-        "SystemTime",
-        "Instant",
-        "rand::",
-        "extern crate rand",
-        "unsafe",
-    ];
-    // The one exception: `src/file.rs`, the opt-in `FileSource` adapter (`part.file`), may name `std::fs`. Everything else
-    // on the list is refused there too.
+    // The one exception: `src/file.rs`, the opt-in `FileSource` adapter (`part.file`), may name `std::fs`, `std::io`,
+    // `std::path` and `std::os` and use `File`. Everything else on the list is refused there too.
     let adapter = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/file.rs"));
     let mut seen_adapter = false;
     let mut seen = 0;
@@ -328,20 +573,17 @@ fn core_has_no_io_and_no_unsafe() {
                 let text = std::fs::read_to_string(&path).unwrap();
                 let is_adapter = path == adapter;
                 seen_adapter |= is_adapter;
-                for word in forbidden {
-                    if is_adapter && word == "std::fs" {
-                        continue;
-                    }
-                    assert!(!text.contains(word), "{} contains `{word}`", path.display());
-                }
+                let found = io_violations(&text, is_adapter);
+                assert!(found.is_empty(), "{}: {found:?}", path.display());
                 // No other module builds on the adapter, and the adapter only reads.
+                let code = strip_comments_and_literals(&text);
                 if is_adapter {
                     for word in ["write(", "create(", "append(", "truncate("] {
-                        assert!(!text.contains(word), "{} contains `{word}`", path.display());
+                        assert!(!code.contains(word), "{} contains `{word}`", path.display());
                     }
                 } else {
                     for word in ["crate::file", "FileSource::", "file::FileSource"] {
-                        assert!(!text.contains(word), "{} contains `{word}`", path.display());
+                        assert!(!code.contains(word), "{} contains `{word}`", path.display());
                     }
                 }
             }

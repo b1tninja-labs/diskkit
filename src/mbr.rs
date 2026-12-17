@@ -1,8 +1,9 @@
 //! Legacy master boot record in logical block 0 (UEFI 2.10, 5.2.1 to 5.2.3, Tables 5.1 and 5.2; `docs/sources.md`).
 //!
 //! Everything takes `&[u8]`; nothing here opens a file or reads a sector. CHS fields are kept raw and never decoded.
-//! The `BootCode` size is not modelled: `docs/sources.md` records a 424 versus 440 conflict, so only the offsets on which
-//! the page's tables agree are used. Extended partitions are walked by [`ExtendedWalker`], built from secondary sources.
+//! The `BootCode` size is not modelled: it is 440 bytes (`docs/sources.md`, Second pass; the 424 in the page's Table 5.1
+//! is a typo), and only the offsets from 440 on are used. Extended partitions are walked by [`ExtendedWalker`], built
+//! from secondary sources.
 
 use core::fmt;
 
@@ -69,8 +70,9 @@ impl core::error::Error for Error {}
 
 /// Read a 32-bit LBA field from a partition record.
 ///
-/// **Assumption:** the byte order of `StartingLBA` and `SizeInLBA` is unverified (`docs/sources.md`: the page declares
-/// `UINT8[4]` and states no endianness). Little-endian is assumed here, and this is the only place that decides it.
+/// **Byte order:** no specification states it (`docs/sources.md`: UEFI declares `UINT8[4]`). Little-endian is what
+/// util-linux's code reads and what `sfdisk` wrote in the checked image (`docs/sources.md`, Second pass and sfdisk check).
+/// This is the only place that decides it.
 fn lba_field(bytes: [u8; 4]) -> u32 {
     u32::from_le_bytes(bytes)
 }
@@ -86,9 +88,9 @@ pub struct Record {
     pub os_type: u8,
     /// `EndingCHS`, offsets 5 to 7, raw.
     pub ending_chs: [u8; 3],
-    /// `StartingLBA`, offset 8 (byte order assumed, see `lba_field`).
+    /// `StartingLBA`, offset 8 (little-endian, see `lba_field`).
     pub starting_lba: u32,
-    /// `SizeInLBA`, offset 12 (byte order assumed, see `lba_field`).
+    /// `SizeInLBA`, offset 12 (little-endian, see `lba_field`).
     pub size_in_lba: u32,
 }
 

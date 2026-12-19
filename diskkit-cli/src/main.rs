@@ -1,4 +1,4 @@
-//! `diskkit-cli inspect [--format table|json] [--max-array-bytes N] [--max-links N] <path>`
+//! `diskkit-cli inspect [--format table|json] [--block-size 512|4096] [--max-array-bytes N] [--max-links N] <path>`
 //!
 //! Parses arguments, calls [`diskkit_cli::inspect`] over a read-only [`diskkit_cli::FileSource`] and maps the outcome
 //! to an exit code. Everything on stdout is the report; diagnostics go to stderr only. See `docs/cli.md`.
@@ -11,8 +11,7 @@ use std::process::ExitCode;
 
 use diskkit_cli::{FileSource, Options, inspect};
 
-const USAGE: &str =
-    "usage: diskkit-cli inspect [--format table|json] [--max-array-bytes N] [--max-links N] <path>";
+const USAGE: &str = "usage: diskkit-cli inspect [--format table|json] [--block-size 512|4096] [--max-array-bytes N] [--max-links N] <path>";
 
 struct Args {
     options: Options,
@@ -33,7 +32,8 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     }
     let mut options = Options::default();
     let mut json = false;
-    let (mut seen_array, mut seen_links, mut seen_format) = (false, false, false);
+    let (mut seen_array, mut seen_links, mut seen_format, mut seen_block) =
+        (false, false, false, false);
     let mut path: Option<String> = None;
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -48,6 +48,16 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                     return Err("repeated option".to_owned());
                 }
                 options.caps.max_links = number(&mut it)?;
+            }
+            "--block-size" => {
+                if std::mem::replace(&mut seen_block, true) {
+                    return Err("repeated option".to_owned());
+                }
+                options.mbr_block_size = match it.next().map(String::as_str) {
+                    Some("512") => 512,
+                    Some("4096") => 4096,
+                    _ => return Err("--block-size takes 512 or 4096".to_owned()),
+                };
             }
             "--format" => {
                 if std::mem::replace(&mut seen_format, true) {

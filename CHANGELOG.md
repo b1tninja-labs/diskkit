@@ -25,5 +25,8 @@ owner's decision (0.1.1 or 0.2.0) and is not yet chosen; nothing here has been b
 - MBR logical partitions checked against a table written by util-linux `sfdisk` (`docs/sources.md`).
 - 4096-byte-block GPT checked against an image written by util-linux `sfdisk --sector-size 4096` (2026-12-13;
   `tests/common/gpt4096`, `docs/sources.md`).
+- `readers::read_mbr_with_block_size` reads an MBR on a disk with 4096-byte logical sectors (checked against an `sfdisk
+  --sector-size 4096` image, `docs/sources.md`); `read_mbr` stays at 512. `diskkit-cli` gains `--block-size 512|4096` for MBR.
+- `diskkit-cli --format json` escapes bidirectional controls and U+2028/2029 as `\uXXXX`.
 - Not done: the `vhdkit` adapter; a 4096-byte-block GPT from a real drive or Windows (only an `sfdisk` image); an
   Apple-written APM image. See `ROADMAP.md`.

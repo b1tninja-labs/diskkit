@@ -12,10 +12,13 @@ format is their own.
 
 ## `diskkit-cli`
 
-    diskkit-cli inspect [--format table|json] [--max-array-bytes N] [--max-links N] <path>
+    diskkit-cli inspect [--format table|json] [--block-size 512|4096] [--max-array-bytes N] [--max-links N] <path>
 
 - `--format table` (the default) prints the human table; `--format json` prints one line of JSON. Each option may appear
   once and takes one value; `--` ends the options; exactly one path is required.
+- `--block-size 512|4096` is the logical block size an **MBR** is read with (default 512, so output without the flag is unchanged);
+  it is passed to `readers::read_mbr_with_block_size`. It has no effect on GPT (probed) or APM (from the map). Any other
+  value is a usage error (exit 1). See "MBR block size" below for why the tool does not choose it.
 - `--max-array-bytes N` is `GptCaps::max_array_bytes` (default 1 MiB): the largest GPT entry array that is read.
 - `--max-links N` is `Caps::max_links` (default 128): the most extended boot records read in total.
 
@@ -31,7 +34,7 @@ block size (512, then 4096), then `probe::probe_kind` is given LBA 0, the block 
 header parsed) and the 512 bytes at offset 512 (the first APM entry). Then, by kind:
 
 - `Gpt`: `readers::read_gpt_probing`.
-- `Mbr`: `readers::read_mbr`.
+- `Mbr`: `readers::read_mbr_with_block_size` with `--block-size` (512 unless given).
 - `Apm`: `readers::read_apm`.
 - `Hybrid` (0xEE beside other used records), `ProtectiveWithoutGpt` and `None`: not read; reported as `kind` `none`
   with a note, exit 2.
@@ -43,7 +46,7 @@ One line, one object, fields in this order, then a newline:
 | Field | Type | Meaning |
 |---|---|---|
 | `kind` | `"gpt"`, `"mbr"`, `"apm"` or `"none"` | what was read |
-| `block_size` | a number or `null` | logical block size: GPT as probed, MBR 512, APM the map's block size, `null` for `none` |
+| `block_size` | a number or `null` | logical block size: GPT as probed, MBR as given by `--block-size` (default 512), APM the map's block size, `null` for `none` |
 | `disk_bytes` | number | length of the file (of the virtual disk for `diskkit-vhdx`) |
 | `partitions` | array | see below; at most 1024 |
 | `gpt` | object or `null` | GPT only: `used` is `"primary"`, `"backup_only"` or `"primary_only"` (which copy the reader chose); `agree` is `true` or `false` when both copies were valid and `null` otherwise |
@@ -59,7 +62,7 @@ Each partition: `index` (position in this list, from 0), `offset` and `len` (byt
 - APM: `type` and `name` are the `pmParType` and `pmPartName` strings up to the first NUL, lossy UTF-8. `Apple_Free`
   entries are not partitions and are skipped. The strings are `ApmTable::labels`.
 
-Strings are JSON-escaped; control characters and 0x7f are written as `\u00xx`.
+Strings are JSON-escaped; control characters, 0x7f, every Unicode bidirectional control (U+200E, U+200F, U+061C, U+202A to U+202E, U+2066 to U+2069) and U+2028 and U+2029 are written as `\uXXXX` (four lower-case hex digits). The last two groups are valid unescaped in JSON, but a viewer would reorder or split the text around them.
 
 ### Table
 
@@ -98,16 +101,26 @@ becomes `~`), so a hostile name cannot move the cursor or inject escape sequence
 
 It never repairs a table, restores a GPT copy, writes, or follows anything. It does not read a file system: invariant 7
 (a partition table never parses a file system). It does not interpret a hybrid MBR. It does not check the CRC of a GPT
-header beyond what the readers do. It has no flag for a block size other than the probed one, no `--max-apm-blocks`,
+header beyond what the readers do. It does not guess the block size of an MBR (below), has no `--max-apm-blocks`,
 and no machine-readable error line: a failure to open is exit 1 and stderr only. It does not open a compressed or
 container format; that is the second binary.
+
+### MBR block size
+
+An MBR counts blocks of the disk's logical sector size, and nothing in it records that size: on the `sfdisk --sector-size 4096`
+image in `docs/sources.md` ("MBR on a 4096-byte-sector disk") the sector 0 and EBR bytes have the same form as on a
+512-byte disk, and reading the same file at 512 does not fail in a way that identifies the size (it reads the EBR at the wrong
+offset, which may be zeros, or other data, so it may be refused or may yield wrong ranges). The probe finds a 4096-byte block size only through a GPT header, so a pure MBR
+disk gives it nothing to go on. The tool therefore does not infer the size: it assumes 512 unless `--block-size 4096` is
+given, and the person who knows the disk is a 4Kn disk says so. A wrong size is not detected.
 
 ### Byte-order caveats (`docs/sources.md`)
 
 - **APM byte order (big-endian) and block unit** come from Apple's `IOApplePartitionScheme` source
   (`docs/sources.md`). No Apple-written image has been read. A file has no device block size, so 512 is assumed when
   block 0 has no `$4552`.
-- **MBR LBA byte order** comes from util-linux code, not a specification.
+- **MBR LBA byte order** comes from util-linux code, not a specification. 4096-byte MBR sectors rest on one `sfdisk` image
+  (`docs/sources.md`), not on a drive.
 - GPT integer byte order (little-endian) and the CRC-32 variant are corroborated by one real Windows-written image
   (`docs/sources.md`, "Real-image check"), not by the specification text.
 - No test here is a specification vector; none exists. The tests use hand-built images (see Tests).
@@ -117,7 +130,8 @@ container format; that is the second binary.
 `diskkit-cli/tests/cli.rs` writes hand-built images (an MBR with one partition; a minimal GPT pair whose CRCs come from
 a bit-by-bit reference; an APM with `Apple_Free`) to a unique temp directory and runs the built binary: exact JSON text,
 the table, exit codes 0, 1, 2 and 3, a zero-byte file, a missing file, a directory, the 1024-partition cap, that the file
-is unchanged afterwards, and table sanitising. No real image is needed. Run from `diskkit-cli/`:
+is unchanged afterwards, table sanitising, JSON escaping of the bidirectional and separator characters (exact text, and
+Python's `json` module when `python3` or `python` is on the path), and `--block-size 4096` on a hand-built MBR. No real image is needed. Run from `diskkit-cli/`:
 
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
@@ -168,5 +182,6 @@ The owner runs the real-image check.
 | MBR logical partition types (`MbrTable::logical_types`) | exists |
 | APM names and types without re-reading the map (`ApmTable::labels`) | exists |
 | Register both crates in `PORTFOLIO.md` / `projecthub` and CI | left (coordinator) |
-| Block size flag, `--max-apm-blocks`, a differencing chain with an explicit `--parent` | left, not planned |
+| `--block-size` (512 or 4096) for MBR | exists (2026-12-19) |
+| `--max-apm-blocks`, a differencing chain with an explicit `--parent` | left, not planned |
 | Linux run of either binary | `diskkit-cli` tests and a run on an `sfdisk`-written image (WSL, 2026-12-13); `diskkit-vhdx` left |

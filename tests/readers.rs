@@ -1080,7 +1080,7 @@ mod gpt_reads {
 mod labels {
     use super::{apm_image, be_entry, mbr_image};
     use diskkit::part::ByteRange;
-    use diskkit::readers::{Caps, read_apm, read_mbr};
+    use diskkit::readers::{Caps, ReadError, read_apm, read_mbr, read_mbr_with_block_size};
 
     #[test]
     fn logical_types_run_parallel_to_logicals() {
@@ -1188,6 +1188,112 @@ mod labels {
             [at(6144, 2048), at(10240, 2048), at(14336, 1024)]
         );
         assert_eq!(t.logical_types, [0x83, 0x82, 0x07]);
+    }
+
+    /// Bytes 440..512 of the only non-zero blocks of an 8 MiB image with **4096-byte logical sectors**, partitioned by
+    /// `sfdisk` (util-linux 2.42.4, Arch Linux under WSL, 2026-12-19); every other byte of the image was zero. It was a
+    /// plain file in a temporary directory, made with `truncate -s 8M disk.img` and this script on
+    /// `sfdisk --sector-size 4096 --no-reread --no-tell-kernel disk.img`:
+    ///
+    /// ```text
+    /// label: dos
+    /// label-id: 0x1234abcd
+    /// unit: sectors
+    /// start=64, size=64, type=83
+    /// start=128, size=1920, type=f
+    /// start=192, size=128, type=83
+    /// start=384, size=128, type=82
+    /// start=576, size=64, type=7
+    /// ```
+    ///
+    /// `sfdisk` placed the EBRs at blocks 128, 383 and 575 (4096-byte blocks); `sfdisk --sector-size 4096 -d` printed the
+    /// five ranges asserted below.
+    const SFDISK_4K_BLOCKS: [(usize, &str); 4] = [
+        (
+            0,
+            "cdab34120000000102008302020040000000400000000002\
+             03000f202000800000008007000000000000000000000000\
+             0000000000000000000000000000000000000000000055aa",
+        ),
+        (
+            128,
+            "000000000000000304008305050040000000800000000006\
+             060005080800ff0000008100000000000000000000000000\
+             0000000000000000000000000000000000000000000055aa",
+        ),
+        (
+            383,
+            "000000000000000607008208080001000000800000000009\
+             0900050a0a00bf0100004100000000000000000000000000\
+             0000000000000000000000000000000000000000000055aa",
+        ),
+        (
+            575,
+            "00000000000000090a00070a0a0001000000400000000000\
+             000000000000000000000000000000000000000000000000\
+             0000000000000000000000000000000000000000000055aa",
+        ),
+    ];
+
+    fn sfdisk_4k_image() -> Vec<u8> {
+        let mut img = vec![0u8; 2048 * 4096];
+        for (lba, hex) in SFDISK_4K_BLOCKS {
+            assert_eq!(hex.len(), 2 * 72, "block {lba}");
+            for i in 0..72 {
+                img[lba * 4096 + 440 + i] = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap();
+            }
+        }
+        img
+    }
+
+    #[test]
+    fn sfdisk_written_4096_byte_sector_mbr() {
+        let img = sfdisk_4k_image();
+        let t = read_mbr_with_block_size(&img[..], 4096, Caps::default()).unwrap();
+        // What `sfdisk --sector-size 4096 -d` printed: starts and sizes in 4096-byte sectors.
+        let at = |start: u64, size: u64| ByteRange {
+            offset: start * 4096,
+            len: size * 4096,
+        };
+        let primaries: Vec<_> = t
+            .primaries
+            .iter()
+            .map(|p| (p.range, p.entry.record.os_type))
+            .collect();
+        assert_eq!(primaries, [(at(64, 64), 0x83), (at(128, 1920), 0x0f)]);
+        assert_eq!(t.logicals, [at(192, 128), at(384, 128), at(576, 64)]);
+        assert_eq!(t.logical_types, [0x83, 0x82, 0x07]);
+        // Size 512 is the same entry point as `read_mbr`, and is the wrong size for this image: the extended partition's
+        // first EBR is then read at byte 128 * 512, which is zero, so the chain is refused.
+        assert_eq!(
+            read_mbr_with_block_size(&img[..], 512, Caps::default()),
+            read_mbr(&img[..], Caps::default())
+        );
+        assert!(read_mbr(&img[..], Caps::default()).is_err());
+    }
+
+    #[test]
+    fn a_4096_record_past_the_end_is_refused_by_validation() {
+        // The extended record (slot 1, at 446 + 16) given size 3000 blocks: 128 + 3000 is past the 2048 blocks of the disk
+        // at 4096, but inside the 16384 "blocks" a 512 count would see, and it overlaps no other record. Validation must
+        // count in the given block size, so the error is `PastEnd` for index 1 and not a later range error.
+        let mut img = sfdisk_4k_image();
+        img[446 + 16 + 12..446 + 16 + 16].copy_from_slice(&3000u32.to_le_bytes());
+        assert_eq!(
+            read_mbr_with_block_size(&img[..], 4096, Caps::default()),
+            Err(ReadError::Mbr(diskkit::mbr::Error::PastEnd { index: 1 }))
+        );
+    }
+
+    #[test]
+    fn mbr_block_size_other_than_512_or_4096_is_refused() {
+        let img = sfdisk_4k_image();
+        for bs in [0usize, 1, 511, 1024, 2048, 8192] {
+            assert_eq!(
+                read_mbr_with_block_size(&img[..], bs, Caps::default()),
+                Err(ReadError::BlockSize(bs))
+            );
+        }
     }
 }
 

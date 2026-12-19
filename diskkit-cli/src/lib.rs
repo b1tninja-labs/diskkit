@@ -9,7 +9,9 @@ use std::fmt::Write as _;
 pub use diskkit::file::FileSource;
 use diskkit::gpt;
 use diskkit::probe::{self, Kind};
-use diskkit::readers::{Caps, GptCaps, ReadError, read_apm, read_gpt_probing, read_mbr};
+use diskkit::readers::{
+    Caps, GptCaps, ReadError, read_apm, read_gpt_probing, read_mbr_with_block_size,
+};
 use diskkit::source::ByteSource;
 
 /// The most partitions reported; more are dropped and a `truncated` note is added.
@@ -21,13 +23,27 @@ pub const MAX_CELL_CHARS: usize = 64;
 #[cfg(not(any(windows, unix)))]
 compile_error!("diskkit-cli reads by position and supports only Windows and Unix targets");
 
-/// The caps [`inspect`] passes to the readers.
-#[derive(Clone, Copy, Debug, Default)]
+/// The caps and the MBR block size [`inspect`] passes to the readers.
+#[derive(Clone, Copy, Debug)]
 pub struct Options {
     /// MBR and APM caps (`--max-links`).
     pub caps: Caps,
     /// GPT caps (`--max-array-bytes`).
     pub gpt_caps: GptCaps,
+    /// The logical block size an MBR is read with (`--block-size`): 512 (the default) or 4096. An MBR does not record
+    /// it (`docs/cli.md`), so it is the caller's to say; any other value makes an MBR a refusal (exit 3). GPT's size
+    /// is probed and APM's comes from the map, so this does not affect them.
+    pub mbr_block_size: usize,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            caps: Caps::default(),
+            gpt_caps: GptCaps::default(),
+            mbr_block_size: 512,
+        }
+    }
 }
 
 /// One partition as reported.
@@ -73,7 +89,8 @@ pub struct Report {
     pub outcome: Outcome,
     /// `gpt`, `mbr`, `apm` or `none`.
     pub kind: &'static str,
-    /// Logical block size in bytes (GPT 512 or 4096, MBR and APM 512), `None` for `none`.
+    /// Logical block size in bytes (GPT as probed, MBR as given in [`Options::mbr_block_size`], APM the map's), `None`
+    /// for `none`.
     pub block_size: Option<usize>,
     /// Length of the source.
     pub disk_bytes: u64,
@@ -85,7 +102,9 @@ pub struct Report {
     pub notes: Vec<String>,
 }
 
-/// Escape a string as a JSON string literal.
+/// Escape a string as a JSON string literal: `"`, `\`, the short escapes, and `\u00xx`-style escapes for control
+/// characters, 0x7f and the characters of [`is_spoofing`] (valid unescaped in JSON, but they reorder or split text in a
+/// viewer).
 fn json_str(out: &mut String, s: &str) {
     out.push('"');
     for c in s.chars() {
@@ -95,7 +114,7 @@ fn json_str(out: &mut String, s: &str) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+            c if (c as u32) < 0x20 || c as u32 == 0x7f || is_spoofing(c) => {
                 let _ = write!(out, "\\u{:04x}", c as u32);
             }
             c => out.push(c),
@@ -300,7 +319,7 @@ pub fn inspect<S: ByteSource + ?Sized>(source: &S, options: &Options) -> Report 
     };
     let result = match probe::probe_kind(lba0, lba1, apm_block1) {
         Kind::Gpt => fill_gpt(source, options.gpt_caps, &mut report),
-        Kind::Mbr => fill_mbr(source, options.caps, &mut report),
+        Kind::Mbr => fill_mbr(source, options.caps, options.mbr_block_size, &mut report),
         Kind::Apm => fill_apm(source, options.caps, &mut report),
         Kind::Hybrid => {
             report.notes.push(
@@ -374,11 +393,12 @@ fn fill_gpt<S: ByteSource + ?Sized>(
 fn fill_mbr<S: ByteSource + ?Sized>(
     source: &S,
     caps: Caps,
+    block_size: usize,
     report: &mut Report,
 ) -> Result<(), ReadError> {
-    let table = read_mbr(source, caps)?;
+    let table = read_mbr_with_block_size(source, block_size, caps)?;
     report.kind = "mbr";
-    report.block_size = Some(512);
+    report.block_size = Some(block_size);
     for p in &table.primaries {
         report.partitions.push(Part {
             offset: p.range.offset,

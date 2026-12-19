@@ -401,6 +401,160 @@ fn the_table_replaces_bidirectional_and_separator_characters() {
     assert!(r.render_table().contains("Dätenträger \u{05D0}"));
 }
 
+/// Every character the table replaces, plus an ordinary non-ASCII one that must stay as it is.
+const SPOOF: [char; 14] = [
+    '\u{200E}', '\u{200F}', '\u{061C}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}',
+    '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{2028}', '\u{2029}',
+];
+
+fn apm_report(kind: String, name: String, note: String) -> Report {
+    Report {
+        outcome: Outcome::Ok,
+        kind: "apm",
+        block_size: Some(512),
+        disk_bytes: 1,
+        partitions: vec![Part {
+            offset: 0,
+            len: 1,
+            kind: Some(kind),
+            name: Some(name),
+        }],
+        gpt: None,
+        notes: vec![note],
+    }
+}
+
+#[test]
+fn json_escapes_bidirectional_and_separator_characters() {
+    for c in SPOOF {
+        let j = apm_report(format!("t{c}t"), format!("a{c}b"), format!("n{c}n")).render_json();
+        assert!(!j.contains(c), "U+{:04X} survived: {j:?}", c as u32);
+        let esc = format!("\\u{:04x}", c as u32);
+        for (before, after) in [("t", "t"), ("a", "b"), ("n", "n")] {
+            assert!(
+                j.contains(&format!("{before}{esc}{after}")),
+                "U+{:04X}: {j:?}",
+                c as u32
+            );
+        }
+    }
+    // Ordinary non-ASCII text is kept unescaped.
+    let j = apm_report("t".into(), "Dätenträger \u{05D0}".into(), "n".into()).render_json();
+    assert!(j.contains("Dätenträger \u{05D0}"), "{j:?}");
+}
+
+/// Hands the JSON of a report holding every spoofing character to Python's `json` module and checks that it parses
+/// and gives the characters back. Skipped (returns at once) when no `python3` or `python` runs.
+#[test]
+fn escaped_json_parses_in_python_and_round_trips() {
+    let all: String = SPOOF.iter().collect();
+    let j = apm_report(all.clone(), format!("x{all}\"\\\u{1}y"), all.clone()).render_json();
+    let code = "import json, sys\n\
+        d = json.loads(sys.stdin.buffer.read().decode('utf-8'))\n\
+        want = sys.argv[1]\n\
+        p = d['partitions'][0]\n\
+        assert p['type'] == want, p\n\
+        assert p['name'] == 'x' + want + '\"\\\\\\x01y', p\n\
+        assert d['notes'] == [want], d\n";
+    for exe in ["python3", "python"] {
+        let Ok(mut child) = Command::new(exe)
+            .args(["-I", "-c", code, &all])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+        else {
+            continue;
+        };
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), j.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        // A Windows `python` stub that only opens the store exits non-zero without a traceback: try the next name.
+        if !out.status.success() && !String::from_utf8_lossy(&out.stderr).contains("Traceback") {
+            continue;
+        }
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
+}
+
+/// `blocks` blocks of `bs` bytes; one primary record, type 0x83, blocks 8..24; one extended record (type 0x05) at
+/// blocks 32..48 whose one EBR holds a 0x82 partition at +2, 4 blocks. Hand-built from `docs/sources.md`, not a capture.
+fn mbr_image_with_block_size(bs: usize) -> Vec<u8> {
+    let mut img = vec![0u8; 64 * bs];
+    put(&mut img, 446 + 4, &[0x83]);
+    put(&mut img, 446 + 8, &8u32.to_le_bytes());
+    put(&mut img, 446 + 12, &16u32.to_le_bytes());
+    put(&mut img, 446 + 16 + 4, &[0x05]);
+    put(&mut img, 446 + 16 + 8, &32u32.to_le_bytes());
+    put(&mut img, 446 + 16 + 12, &16u32.to_le_bytes());
+    put(&mut img, 510, &[0x55, 0xAA]);
+    let ebr = 32 * bs;
+    put(&mut img, ebr + 446 + 4, &[0x82]);
+    put(&mut img, ebr + 446 + 8, &2u32.to_le_bytes());
+    put(&mut img, ebr + 446 + 12, &4u32.to_le_bytes());
+    put(&mut img, ebr + 510, &[0x55, 0xAA]);
+    img
+}
+
+#[test]
+fn block_size_flag_reads_an_mbr_in_4096_byte_blocks() {
+    let d = Dir::new("bs4096");
+    let p = d.write("m4k.img", &mbr_image_with_block_size(4096));
+    let path = p.to_str().unwrap();
+    let out = run(&["inspect", "--format", "json", "--block-size", "4096", path]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "{\"kind\":\"mbr\",\"block_size\":4096,\"disk_bytes\":262144,\"partitions\":[{\"index\":0,\"offset\":32768,\"len\":65536,\"type\":\"83\",\"name\":null},{\"index\":1,\"offset\":131072,\"len\":65536,\"type\":\"05\",\"name\":null},{\"index\":2,\"offset\":139264,\"len\":16384,\"type\":\"82\",\"name\":null}],\"gpt\":null,\"notes\":[]}\n"
+    );
+    // The default is unchanged: the same file read in 512-byte blocks finds no EBR at 32 * 512 and is refused.
+    let (code, text) = json(&p);
+    assert_eq!(code, 3, "{text}");
+    // 512 given explicitly is the default.
+    let out = run(&["inspect", "--format", "json", "--block-size", "512", path]);
+    assert_eq!(out.status.code(), Some(3));
+}
+
+#[test]
+fn block_size_flag_is_validated() {
+    let d = Dir::new("bsflag");
+    let p = d.write("m.img", &mbr_image());
+    let path = p.to_str().unwrap();
+    for args in [
+        &["inspect", "--block-size", "1024", path][..],
+        &["inspect", "--block-size", "x", path],
+        &["inspect", "--block-size"],
+        &[
+            "inspect",
+            "--block-size",
+            "512",
+            "--block-size",
+            "512",
+            path,
+        ],
+    ] {
+        let out = run(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert_eq!(out.stdout, Vec::<u8>::new(), "{args:?}");
+    }
+    // The flag does not disturb a 512-byte MBR, and the library's option is checked as well.
+    let out = run(&["inspect", "--block-size", "512", path]);
+    assert_eq!(out.status.code(), Some(0));
+    let src = FileSource::open(path).unwrap();
+    let r = inspect(
+        &src,
+        &Options {
+            mbr_block_size: 1024,
+            ..Options::default()
+        },
+    );
+    assert_eq!(r.outcome, Outcome::Refused);
+}
+
 #[test]
 fn overlapping_logical_partitions_are_exit_three() {
     // Extended 0x05 at blocks 32..48 whose EBR (block 32) holds a logical starting on the EBR itself.

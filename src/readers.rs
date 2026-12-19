@@ -1,8 +1,9 @@
 //! Readers that pull their own bytes from a [`ByteSource`] with hostile-input discipline (`core.hostile`, `part.slice`).
 //!
-//! [`read_mbr`] and [`read_apm`] take the caller's source and read exactly the sectors they need, 512 bytes at a time
-//! into a stack array. Nothing the image says sizes an allocation or a loop before it has been checked: the number
-//! of logical partitions is bounded by [`Caps::max_links`], the number of map blocks by [`Caps::max_apm_blocks`] and by
+//! [`read_mbr`] (and [`read_mbr_with_block_size`] for 4096-byte sectors) and [`read_apm`] take the caller's source and
+//! read exactly the sectors they need, 512 bytes at a time into a stack array. Nothing the image says sizes an
+//! allocation or a loop before it has been checked: the number of logical partitions is bounded by [`Caps::max_links`],
+//! the number of map blocks by [`Caps::max_apm_blocks`] and by
 //! the source length, and every offset is computed with checked arithmetic (a failed or out-of-range read is an error,
 //! never a retry). A source whose `len` lies gets an error from the first read it cannot serve.
 //!
@@ -58,7 +59,7 @@ pub enum ReadError {
     Range(part::Error),
     /// A GPT header, entry array or selection was refused ([`read_gpt`]).
     Gpt(gpt::Error),
-    /// [`read_gpt`] was given a logical block size other than 512 or 4096.
+    /// [`read_gpt`] or [`read_mbr_with_block_size`] was given a logical block size other than 512 or 4096.
     BlockSize(usize),
 }
 
@@ -109,17 +110,20 @@ impl From<part::Error> for ReadError {
     }
 }
 
-/// Read logical block `lba` (512 bytes) into `buf`, with the byte offset computed by checked arithmetic.
+/// Read the first 512 bytes of logical block `lba` of `block_size` bytes into `buf`, with the byte offset computed by
+/// checked arithmetic. Everything this module parses from a block (an MBR, an EBR, an APM entry) sits in its first 512
+/// bytes, so a larger block is never read whole.
 fn read_block<S: ByteSource + ?Sized>(
     source: &S,
     lba: u64,
+    block_size: u64,
     buf: &mut [u8; 512],
 ) -> Result<(), ReadError> {
     let offset = lba
-        .checked_mul(BLOCK_SIZE)
+        .checked_mul(block_size)
         .ok_or(source::Error::OutOfRange {
             offset: u64::MAX,
-            len: BLOCK_SIZE,
+            len: block_size,
         })?;
     source.read_at(offset, buf)?;
     Ok(())
@@ -148,42 +152,73 @@ pub struct MbrTable {
     pub logical_types: Vec<u8>,
 }
 
-/// Read and validate the MBR of `source`, and walk its extended partitions.
+/// Read and validate the MBR of `source` with 512-byte blocks, and walk its extended partitions: [`read_mbr_with_block_size`]
+/// with a block size of 512.
 ///
-/// Block 0 is read into a 512-byte stack array and checked against `source.len() / 512` blocks. Each primary record whose
-/// `OSType` is an extended type starts an [`mbr::ExtendedWalker`]; its EBRs are read one sector at a time. The walker is
-/// given the EBR budget still left in [`Caps::max_links`], so the sum over all extended partitions is bounded and the
-/// `logicals` and `logical_types` vectors can never hold more than that many entries: their growth is paid for by
-/// sectors actually read.
+/// # Limitation: 512-byte blocks
+/// A disk with 4096-byte logical sectors counts 4096-byte blocks in its MBR, and nothing in an MBR says which size it
+/// counts in (`docs/sources.md`, "MBR on a 4096-byte-sector disk"). This function always assumes 512, so on such a disk
+/// its ranges are 8 times too small and the EBRs are read at the wrong offsets. Use [`read_mbr_with_block_size`] when the
+/// caller knows the size.
 ///
 /// # Errors
-/// [`ReadError::Source`] when a read fails (including a source that lies about its length), [`ReadError::Mbr`],
-/// [`ReadError::Extended`] (including `TooManyLinks` at the cap, and `LogicalOverlap` / `LogicalCoversEbr`, see
-/// below) and [`ReadError::Range`].
+/// As [`read_mbr_with_block_size`] (never [`ReadError::BlockSize`]).
+pub fn read_mbr<S: ByteSource + ?Sized>(source: &S, caps: Caps) -> Result<MbrTable, ReadError> {
+    read_mbr_n(source, BLOCK_SIZE, caps)
+}
+
+/// Read and validate the MBR of `source` whose logical block size is `block_size` (512 or 4096; anything else is
+/// [`ReadError::BlockSize`]), and walk its extended partitions.
+///
+/// Block 0 is read (its first 512 bytes, into a stack array) and checked against `source.len() / block_size` blocks.
+/// Every LBA the MBR and the EBRs hold counts blocks of `block_size`: a primary or logical partition starts at
+/// `start * block_size`, an EBR is read at `lba * block_size`, and the returned [`ByteRange`]s multiply block counts by
+/// `block_size`. Only the first 512 bytes of each block are read, which is where the partition records and the `0xAA55`
+/// signature are on a 4096-byte-sector disk too (`docs/sources.md`). Each primary record whose `OSType` is an extended
+/// type starts an [`mbr::ExtendedWalker`]; its EBRs are read one block at a time. The walker is given the EBR budget
+/// still left in [`Caps::max_links`], so the sum over all extended partitions is bounded and the `logicals` and
+/// `logical_types` vectors can never hold more than that many entries: their growth is paid for by blocks actually read.
+///
+/// The size is the caller's: an MBR does not record it, so a wrong size gives wrong ranges (or an error) and is not
+/// detected.
+///
+/// # Errors
+/// [`ReadError::BlockSize`]; [`ReadError::Source`] when a read fails (including a source that lies about its length),
+/// [`ReadError::Mbr`], [`ReadError::Extended`] (including `TooManyLinks` at the cap, and `LogicalOverlap` /
+/// `LogicalCoversEbr`, see below) and [`ReadError::Range`].
 ///
 /// # Overlapping logical partitions
-/// The walk refuses two logical partitions that share a block, and a logical partition that covers any EBR sector read
+/// The walk refuses two logical partitions that share a block, and a logical partition that covers any EBR block read
 /// (its own, or another's). `docs/sources.md` records no rule on this for extended partitions (only offsets and the
 /// chain), and [`mbr::Sector::validate`] checks overlap among primaries only. **This is this project's own rule**, not
 /// something a specification or util-linux states: an image that breaks it cannot be mapped to disjoint byte ranges, and
 /// a reader that hands overlapping ranges to a file-system reader invites it to treat one block as two things. The check
-/// holds at most [`Caps::max_links`] ranges and EBR LBAs (one of each per sector actually read) and sorts them.
-///
-/// # Limitation: 512-byte blocks only
-/// This reader always uses 512-byte blocks: block 0 and every EBR is read at `lba * 512`, and the returned
-/// [`ByteRange`]s multiply block counts by 512. On a disk with 4096-byte logical sectors, whose MBR counts 4096-byte
-/// blocks, the ranges are 8 times too small and the EBRs are read at the wrong offsets; no block size is learned or
-/// accepted here (unlike [`read_gpt`]). The behaviour is deliberate for now and unchanged.
-pub fn read_mbr<S: ByteSource + ?Sized>(source: &S, caps: Caps) -> Result<MbrTable, ReadError> {
+/// holds at most [`Caps::max_links`] ranges and EBR LBAs (one of each per block actually read) and sorts them.
+pub fn read_mbr_with_block_size<S: ByteSource + ?Sized>(
+    source: &S,
+    block_size: usize,
+    caps: Caps,
+) -> Result<MbrTable, ReadError> {
+    match block_size {
+        512 | 4096 => read_mbr_n(source, block_size as u64, caps),
+        other => Err(ReadError::BlockSize(other)),
+    }
+}
+
+fn read_mbr_n<S: ByteSource + ?Sized>(
+    source: &S,
+    block_size: u64,
+    caps: Caps,
+) -> Result<MbrTable, ReadError> {
     let disk_len = source.len();
     let mut buf = [0u8; 512];
-    read_block(source, 0, &mut buf)?;
+    read_block(source, 0, block_size, &mut buf)?;
     let sector = mbr::Sector::parse(&buf)?;
-    let validated = sector.validate(disk_len / BLOCK_SIZE)?;
+    let validated = sector.validate(disk_len / block_size)?;
 
     let mut primaries = Vec::with_capacity(4);
     for entry in validated.entries() {
-        let range = ByteRange::from_mbr(entry, BLOCK_SIZE, disk_len)?;
+        let range = ByteRange::from_mbr(entry, block_size, disk_len)?;
         primaries.push(PrimaryPartition {
             entry: *entry,
             range,
@@ -207,13 +242,13 @@ pub fn read_mbr<S: ByteSource + ?Sized>(source: &S, caps: Caps) -> Result<MbrTab
             links_left = links_left
                 .checked_sub(1)
                 .ok_or(mbr::ExtendedError::TooManyLinks)?;
-            read_block(source, lba, &mut buf)?;
+            read_block(source, lba, block_size, &mut buf)?;
             ebr_lbas.push(lba);
             if let mbr::Step::Logical(l) = walker.next(&buf)? {
                 // The walker checked `start + size <= ext_end`, which fits in 64 bits.
                 logical_blocks.push((l.start, l.start.saturating_add(l.size)));
                 logicals.push(ByteRange::from_blocks(
-                    l.start, l.size, BLOCK_SIZE, disk_len,
+                    l.start, l.size, block_size, disk_len,
                 )?);
                 logical_types.push(l.os_type);
             }
@@ -324,7 +359,7 @@ pub struct ApmTable {
 pub fn read_apm<S: ByteSource + ?Sized>(source: &S, caps: Caps) -> Result<ApmTable, ReadError> {
     let disk_len = source.len();
     let mut buf = [0u8; 512];
-    read_block(source, 0, &mut buf)?;
+    read_block(source, 0, BLOCK_SIZE, &mut buf)?;
     let ddm = apm::Ddm::parse(&buf).map(|d| DdmReport {
         blk_size: d.blk_size,
         blk_count: d.blk_count,
@@ -332,7 +367,7 @@ pub fn read_apm<S: ByteSource + ?Sized>(source: &S, caps: Caps) -> Result<ApmTab
     });
 
     let mut at_512 = [0u8; 512];
-    read_block(source, 1, &mut at_512)?;
+    read_block(source, 1, BLOCK_SIZE, &mut at_512)?;
     let layout = apm::Layout::detect(&buf, &at_512, 512)?;
     let stride = u64::from(layout.block_size());
 

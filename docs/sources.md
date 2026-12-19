@@ -472,3 +472,33 @@ state and what was built from it:
 - 5.3.2 says nothing further about `LastUsableLBA` or the disk size. No other rule was derived. `read_gpt` has no
   separate fallback for an entry that runs past the disk: entries are already confined to `FirstUsableLBA..=LastUsableLBA`,
   which the check above keeps inside the disk, so such an entry cannot reach the range conversion.
+
+## MBR on a 4096-byte-sector disk (2026-12-19)
+
+A third implementation-based check, of `mbr.record` and `mbr.extended` at a block size other than 512: util-linux `sfdisk`
+2.42.4 (Arch Linux under WSL) wrote a `dos` label with `--sector-size 4096` to a plain 8 MiB file of zeros in a temporary
+directory (no block device): two primaries, the second extended with type 0x0F, holding three logical partitions of types
+0x83, 0x82 and 0x07. The script is in the doc comment of `SFDISK_4K_BLOCKS` in `tests/readers.rs`
+(`labels::sfdisk_written_4096_byte_sector_mbr`); the only non-zero bytes of the file were offsets 440 to 511 of blocks
+0, 128, 383 and 575 (4096-byte blocks), and those four windows are the fixture. The expected ranges are what
+`sfdisk --sector-size 4096 -d` printed, in sectors of 4096 bytes.
+
+What the bytes show:
+
+- **The partition records count 4096-byte blocks.** Primary 1 is start 64, size 64: byte 262144, 262144 bytes long.
+  The records are at offset 446 and the `0xAA55` signature at offset 510 of the 4096-byte block, so the first 512 bytes of a
+  4096-byte block hold the same structure as a 512-byte MBR (the rest of the block was zero here). `readers` therefore reads
+  only the first 512 bytes of each block it visits.
+- **EBR positions scale the same way.** The first EBR is at block 128 (the extended partition's start). `sfdisk` put the
+  other two at blocks 383 and 575, one block before each logical partition (384 and 576): the logical partitions start at
+  `start 192` (relative 64 from the first EBR), and the link records give 447 (= 575 - 128) relative to the extended start.
+  Record 1 is relative to its own EBR, record 2 to the extended partition's start, as in the 512-byte check above.
+- **Nothing in the label records the sector size.** The label-id, records and signature are bytes of the same form as at 512.
+  `sfdisk --sector-size 512 -d` on the same file printed the two primaries and then no logical partitions (it looked for
+  the EBR at byte 128 * 512, which is zero): a reader given the wrong size reports less, or an error, and is not told it
+  was wrong.
+
+What it does not settle: it is one implementation's output, not a specification, and the same project whose source was read
+for the rules. No MBR from a real 4Kn drive or written by Windows was read. Block sizes other than 512 and 4096 are not
+supported. Whether a real 4Kn disk with an MBR keeps the partition table in the first 512 bytes of block 0 rests on this
+one image.

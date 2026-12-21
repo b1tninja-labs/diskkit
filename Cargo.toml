@@ -1,6 +1,6 @@
 [package]
 name = "diskkit"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Sans-I/O disk layer: the byte-source trait, partition maps (MBR, GPT, APM) and partition slices, shared by the image and file-system readers"

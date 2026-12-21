@@ -2,6 +2,8 @@
 
 ## Unreleased (after 0.1.0)
 
+## 0.2.0 - 2026-12-21
+
 0.1.0 of `diskkit`, `diskkit-cli` and `diskkit-vhdx-cli` was published on 2026-12-05 and is immutable. The entries below
 were assembled from 2026-12-04 through 2026-12-13; some are in 0.1.0 and some came after it (the `std` feature and
 `FileSource` did, so `diskkit-cli` cannot package against the published `diskkit`). The next version number is the

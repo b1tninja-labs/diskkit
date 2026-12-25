@@ -2,8 +2,7 @@
 
 A command-line front end of the `diskkit` library: a bounded, read-only look at the partition table (MBR, GPT or Apple
 Partition Map) of one disk image file. It is a separate crate so `diskkit` itself does no I/O and keeps `unsafe`
-forbidden. Version 0.1.0 is on crates.io (2026-12-05); the tree has changed since, and the next version is the owner's
-decision. The contract (JSON fields, table, exit codes, limits) is in
+forbidden. Version 0.2.0 is on crates.io (2026-12-21; 0.1.0 is still there). The contract (JSON fields, table, exit codes, limits) is in
 `../docs/cli.md`.
 
     diskkit-cli inspect [--format table|json] [--max-array-bytes N] [--max-links N] <path>

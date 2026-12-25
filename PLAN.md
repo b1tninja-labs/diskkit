@@ -1,7 +1,7 @@
 # diskkit plan: the layer between an image and a file system
 
-Written 2026-12-04 at the owner's request; updated 2026-12-16. `diskkit` is built (M0 to M2; see `ROADMAP.md`), and
-`diskkit`, `diskkit-cli` and `diskkit-vhdx-cli` 0.1.0 are on crates.io. `ntfskit` and `wimkit` are other crates, not part of this one. This file
+Written 2026-12-04 at the owner's request; updated 2026-12-25. `diskkit` is built (M0 to M2; see `ROADMAP.md`), and
+`diskkit`, `diskkit-cli` and `diskkit-vhdx-cli` are on crates.io (0.2.0; 0.1.0 is still there). `ntfskit` and `wimkit` are other crates, not part of this one. This file
 is the layout for the whole image-to-file stack, so the four crates agree.
 
 ## The stack
@@ -38,7 +38,7 @@ same name exist (Diskkit/Diskkit, whereteam/ntfskit, Infinity-Explorer/Wimkit). 
 later: `exfatkit`, `cabkit`, `apfskit`, `vhdxkit`. Taken somewhere, so avoid: `fatkit` (npm), `fskit` (crates, npm),
 `volkit`, `partkit` (npm), `gptkit` (npm), `mbrkit` (crates), `blockkit`, `imgkit`, `hivekit`, `regkit`. Trademarks are
 not checked. The owner decided on 2026-12-05 that the crates are publishable, and `diskkit`, `diskkit-cli` and
-`diskkit-vhdx-cli` 0.1.0 were published that day (`docs/publishing.md`); `publish = false` is gone. `diskkit` and
+`diskkit-vhdx-cli` 0.1.0 were published that day, and 0.2.0 on 2026-12-21 (`docs/publishing.md`); `publish = false` is gone. `diskkit` and
 `diskkit-cli` are therefore no longer free on crates.io.
 
 ## Owner decisions

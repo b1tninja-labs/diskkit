@@ -2,11 +2,12 @@
 
 `diskkit-vhdx inspect <file.vhdx>` prints the partition table of the virtual disk inside one VHDX file: `diskkit-cli`'s
 inspection and output over a `vhdkit` image. Read-only, bounded; a differencing VHDX (one with a parent) is refused with
-exit 3. See `../docs/cli.md`.
+exit 3. See `../docs/cli.md`. Version 0.2.0 is on crates.io (2026-12-21; 0.1.0 is still there).
 
-**It needs `vhdkit` checked out as a sibling directory of `diskkit`** (`../../vhdkit` from this directory, for example
+**Building from a checkout needs `vhdkit` checked out as a sibling directory of `diskkit`** (`../../vhdkit` from this directory, for example
 `D:\code\diskkit` and `D:\code\vhdkit`). It is a separate crate, outside the root package and the default gates, so a
-clone without `vhdkit` still builds the root crate and `diskkit-cli`; only this crate fails to resolve.
+clone without `vhdkit` still builds the root crate and `diskkit-cli`; only this crate fails to resolve. The crate on
+crates.io takes `vhdkit` from the registry instead.
 
     diskkit-vhdx inspect [--format table|json] [--max-array-bytes N] [--max-links N] <file.vhdx>
 

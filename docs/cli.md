@@ -2,13 +2,13 @@
 
 Two binaries look at the partition table of one disk image and print what they find. Both are separate crates, outside
 the root package, so the `diskkit` library keeps `unsafe` forbidden and does no I/O (`AGENTS.md`, invariant 2). Both are
-published on crates.io at 0.1.0 (2026-12-05, immutable; `docs/publishing.md`), and the tree has moved on since. They follow the shape of `vhdkit-cli` (one bounded, read-only look at one file), but the output
+published on crates.io at 0.2.0 (2026-12-21; 0.1.0 from 2026-12-05 is still there; `docs/publishing.md`). They follow the shape of `vhdkit-cli` (one bounded, read-only look at one file), but the output
 format is their own.
 
 | Binary | Crate | Looks at | Status |
 |---|---|---|---|
 | `diskkit-cli` | `diskkit-cli/` | a raw disk image file | exists |
-| `diskkit-vhdx` | `diskkit-vhdx-cli/` | the virtual disk inside a fixed or dynamic VHDX | exists, needs a sibling `vhdkit` checkout |
+| `diskkit-vhdx` | `diskkit-vhdx-cli/` | the virtual disk inside a fixed or dynamic VHDX | exists; building from a checkout needs a sibling `vhdkit` |
 
 ## `diskkit-cli`
 
@@ -156,12 +156,13 @@ file. `vhdkit` does not replay a pending log; neither does this tool.
 
 ### Why a second crate
 
-`diskkit-vhdx-cli/Cargo.toml` has a path dependency, `vhdkit = { path = "../../vhdkit" }`, which resolves only when
-`vhdkit` is checked out beside `diskkit`. Cargo reads every path dependency of a manifest it builds, so putting it in
-`diskkit-cli` (or in the root crate, even as an optional feature) would make a clone without the sibling fail to
-resolve. As a separate crate with its own `[workspace]`, it is built only on purpose: a clone without `vhdkit` builds the
-root crate and `diskkit-cli`, and the default gates never see it. When `vhdkit` is published the path becomes a version
-and the seam can fold into `diskkit-cli` behind a feature; that is the owner's decision.
+`diskkit-vhdx-cli/Cargo.toml` depends on `vhdkit = { version = "0.1.0", path = "../../vhdkit" }`: a checkout uses the
+path, so it builds only when `vhdkit` is checked out beside `diskkit`, and the published crate takes `vhdkit` from
+crates.io. Cargo reads every path dependency of a manifest it builds, so putting it in `diskkit-cli` (or in the root
+crate, even as an optional feature) would make a clone without the sibling fail to resolve. As a separate crate with its
+own `[workspace]`, it is built only on purpose: a clone without `vhdkit` builds the root crate and `diskkit-cli`, and the
+default gates never see it. `vhdkit` is on crates.io, so the dependency could drop its path and the seam fold into
+`diskkit-cli` behind a feature; that is the owner's decision.
 
 ### Tests
 

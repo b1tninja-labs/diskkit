@@ -5,7 +5,7 @@ Partition Map) of one disk image file. It is a separate crate so `diskkit` itsel
 forbidden. Version 0.2.0 is on crates.io (2026-12-21; 0.1.0 is still there). The contract (JSON fields, table, exit codes, limits) is in
 `../docs/cli.md`.
 
-    diskkit-cli inspect [--format table|json] [--max-array-bytes N] [--max-links N] <path>
+    diskkit-cli inspect [--format table|json] [--max-array-bytes N] [--max-links N] [--block-size 512|4096] <path>
 
 Exit codes: 0 read; 1 usage or I/O error; 2 not a recognised partition table; 3 a table was refused or a cap was hit.
 The file is opened read-only and read by position, never whole. No third-party dependencies.

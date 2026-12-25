@@ -7,7 +7,8 @@ matrix, `docs/sources.md` the specification spine and what is unverified. This f
 `D:\code\AGENTS.md` for work in this project. Read `docs/layout.md` before adding modules. It is not registered in
 `PORTFOLIO.md` or `projecthub`; the coordinator does that.
 
-**State (2026-12-13): M0 to M2 are built; `vhdx.consumer` is the only `[open]` row.** `ByteSource` and `Slice` live in `src/source.rs`
+**State (2026-12-25): M0 to M2 and `vhdx.consumer` are built; no row is `[open]`.** `VhdxDisk` (`src/vhdx.rs`), the
+`vhdkit` adapter, is behind the `vhdkit` feature, off by default; a hive read from a real image (PLAN.md M5) is not done. `ByteSource` and `Slice` live in `src/source.rs`
 (`PLAN.md` decision 1 settled by default, reversible). Built: `Guid`, GPT attributes, header, entries and overlap; MBR
 with extended partitions; APM Driver Descriptor Record, entries and map; the probe; partition byte ranges; readers over `ByteSource` for MBR, APM and GPT (`src/readers.rs`); `FileSource` behind `std`. GPT byte order and the CRC-32 variant are
 settled by a real Windows-written disk (`docs/sources.md`, Real-image check; test gated on `DISKKIT_REAL_GPT_DIR`). APM byte order
@@ -22,7 +23,8 @@ Run these from this directory; all four must pass before a change is done.
     cargo test
     cargo doc --no-deps          # with RUSTDOCFLAGS=-D warnings
 
-Run clippy, test and doc a second time with `--all-features`: `FileSource` and its test are behind `std`.
+Run clippy, test and doc a second time with `--all-features`: `FileSource` and its test are behind `std`,
+`VhdxDisk` and its test behind `vhdkit`.
 
 The command-line crates are separate: run the same four commands inside `diskkit-cli/` and `diskkit-vhdx-cli/`
 (the second needs `D:\code\vhdkit` as a sibling directory, so it is not part of the default gates). `docs/cli.md` is their design.
@@ -60,7 +62,8 @@ registered the project. `cargo test` reports the `#[ignore]` stubs as ignored; t
 
 - Never run `cargo fmt`, `cargo clippy --fix` or a cache cleaner outside this directory, and never from `D:\code`.
 - Do not raise `rust-version` without updating `clippy.toml`, `docs/msrv.md` and CI together.
-- Do not add a dependency without saying why, with its licence, in the commit message. There is none today.
+- Do not add a dependency without saying why, with its licence, in the commit message. The only one is the
+  optional `vhdkit` (Apache-2.0, MSRV 1.85) behind the feature of the same name; with no feature on there is none.
 - Write scratch output outside the repository (the temp directory); `git add -A` will commit it.
 - Do not delete a markdown heading; the pre-commit hook refuses it.
 - Commit messages carry no AI attribution trailer.

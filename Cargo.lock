@@ -5,3 +5,12 @@ version = 4
 [[package]]
 name = "diskkit"
 version = "0.2.0"
+dependencies = [
+ "vhdkit",
+]
+
+[[package]]
+name = "vhdkit"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dac8679150d14fab61004447f9e34948639c53826fa4dc14a2ea5d9e2598f48d"

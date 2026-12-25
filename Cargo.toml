@@ -15,6 +15,11 @@ include = ["/src/**", "/tests/*.rs", "/tests/common/**", "/docs/**", "/README.md
 default = []
 # `diskkit::file::FileSource`, positioned read-only reads on a file (Windows and Unix). The rest of the crate does no I/O.
 std = []
+# `diskkit::vhdx::VhdxDisk`, the virtual disk of a `vhdkit` image as a `ByteSource`. The only dependency of the crate.
+vhdkit = ["dep:vhdkit"]
+
+[dependencies]
+vhdkit = { version = "0.1.1", optional = true }
 
 # docs.rs builds the adapter too.
 [package.metadata.docs.rs]

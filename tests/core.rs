@@ -2,6 +2,9 @@
 //! Every image here is hand-built; no specification gives a vector for a byte source.
 //! `#[ignore]`d stubs keep their ROADMAP.md row id and are filled in when the row is built, never deleted.
 
+#[cfg(feature = "vhdkit")]
+mod common;
+
 use diskkit::part::ByteRange;
 use diskkit::readers::{Caps, GptCaps, read_apm, read_gpt, read_mbr};
 use diskkit::source::Error;
@@ -602,8 +605,85 @@ fn core_has_no_io_and_no_unsafe() {
         manifest.contains("\ndefault = []\n"),
         "no feature is on by default"
     );
+    // With no feature on there is no dependency: the one there is, is optional and behind `vhdkit`.
+    let dependencies = manifest
+        .split_once("\n[dependencies]\n")
+        .and_then(|(_, rest)| rest.split_once("\n\n"))
+        .map(|(table, _)| table);
+    assert_eq!(
+        dependencies,
+        Some("vhdkit = { version = \"0.1.1\", optional = true }")
+    );
+    assert!(
+        lib.contains("#[cfg(feature = \"vhdkit\")]\npub mod vhdx;\n"),
+        "`mod vhdx` must stay behind the `vhdkit` feature"
+    );
 }
 
 #[test]
-#[ignore = "vhdx.consumer: not built; see ROADMAP.md"]
-fn vhdkit_adapter_reads_a_vhdx_as_bytes() {}
+#[cfg_attr(
+    not(feature = "vhdkit"),
+    ignore = "vhdx.consumer: run with --features vhdkit (see ROADMAP.md)"
+)]
+fn vhdkit_adapter_reads_a_vhdx_as_bytes() {
+    #[cfg(feature = "vhdkit")]
+    vhdx_adapter();
+}
+
+/// The images are `common::vhdx`'s, built by hand from `vhdkit`'s sources; the MBR in them is from `docs/sources.md`.
+#[cfg(feature = "vhdkit")]
+fn vhdx_adapter() {
+    use common::vhdx::{MB, image};
+    use diskkit::readers::read_mbr_with_block_size;
+    use diskkit::vhdx::VhdxDisk;
+    use diskkit::vhdx::vhdkit::disk::{Image, OpenOptions};
+
+    for lss in [512usize, 4096] {
+        // One Linux record, sectors 8..24, and a mark in the first and last byte of the partition.
+        let mut block0 = vec![0u8; MB];
+        let mut sector0 = common::blank_mbr();
+        common::put_record(&mut sector0, 0, 0x83, 8, 16);
+        block0[..512].copy_from_slice(&sector0);
+        block0[8 * lss] = 0xA1;
+        block0[24 * lss - 1] = 0xB2;
+        block0[MB - 1] = 0xC3;
+        let file = image(u32::try_from(lss).unwrap(), &block0);
+
+        let disk = VhdxDisk::new(Image::open(&file[..], &OpenOptions::new()).unwrap());
+        assert_eq!(disk.len(), 2 * MB as u64);
+        let sector = disk.image().logical_sector_size() as usize;
+        assert_eq!(sector, lss);
+        let table = read_mbr_with_block_size(&disk, sector, Caps::default()).unwrap();
+        assert_eq!(table.primaries.len(), 1);
+        let range = table.primaries[0].range;
+        assert_eq!((range.offset, range.len), (8 * lss as u64, 16 * lss as u64));
+
+        let partition = Slice::from_range(&disk, range).unwrap();
+        let mut byte = [0u8; 1];
+        partition.read_at(0, &mut byte).unwrap();
+        assert_eq!(byte, [0xA1]);
+        partition.read_at(range.len - 1, &mut byte).unwrap();
+        assert_eq!(byte, [0xB2]);
+
+        // Across the block boundary, into the block that is not present.
+        let mut two = [0xFFu8; 2];
+        disk.read_at(MB as u64 - 1, &mut two).unwrap();
+        assert_eq!(two, [0xC3, 0]);
+
+        // Past the virtual size is the range's fault, not the source's, and fills nothing.
+        let mut past = [0xFFu8; 2];
+        for offset in [2 * MB as u64 - 1, u64::MAX] {
+            assert_eq!(
+                disk.read_at(offset, &mut past),
+                Err(Error::OutOfRange { offset, len: 2 })
+            );
+        }
+        assert_eq!(past, [0xFF; 2]);
+    }
+
+    // Block 0 mapped past the end of the file: the disk holds the range but cannot deliver it.
+    let mut file = image(512, &[]);
+    file[MB..MB + 8].copy_from_slice(&(6u64 | (100 << 20)).to_le_bytes());
+    let disk = VhdxDisk::new(Image::open(&file[..], &OpenOptions::new()).unwrap());
+    assert_eq!(disk.read_at(0, &mut [0u8; 1]), Err(Error::Source));
+}

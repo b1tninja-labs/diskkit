@@ -5,9 +5,8 @@ Partition Map), a probe, and a partition as a byte range of the disk. The crate 
 hand it bytes through the `ByteSource` trait and it hands back byte ranges. It sits between a container reader such as
 `vhdkit` and a file-system reader.
 
-Status: `0.1.0` of `diskkit`, `diskkit-cli` and `diskkit-vhdx-cli` was published to crates.io on 2026-12-05 and is
-immutable. The tree has changed since (the root crate gained a `std` feature), so the next release needs a new version;
-the number is the owner's decision (0.1.1 or 0.2.0) and is not yet chosen. Read-only. The GPT reader is checked against
+Status: `0.2.0` of `diskkit`, `diskkit-cli` and `diskkit-vhdx-cli` is on crates.io. The tree has changes since that are
+not released (`CHANGELOG.md`, "Unreleased"), the `vhdkit` feature among them. Read-only. The GPT reader is checked against
 a real Windows-written disk (512-byte blocks) and an `sfdisk`-written 4096-byte-block disk; the MBR reader rests on
 util-linux code, an `sfdisk`-written image and secondary descriptions; the Apple Partition Map reader's byte order and
 block unit come from Apple's `IOApplePartitionScheme` source (settled 2026-12-13), and no Apple-written image has been
@@ -44,6 +43,19 @@ are in `Caps` and `GptCaps`.
 The `std` feature (off by default) adds `diskkit::file::FileSource`, read-only positioned reads on a regular file, on
 Windows and Unix.
 
+The `vhdkit` feature (off by default, not in the published `0.2.0`) adds `diskkit::vhdx::VhdxDisk`, the virtual disk of
+an opened [`vhdkit`](https://crates.io/crates/vhdkit) VHDX image as a `ByteSource`. It is the crate's only dependency
+(`vhdkit` 0.1, Apache-2.0, MSRV 1.85, itself without dependencies); with the feature off there is none. `vhdkit` does not
+depend on `diskkit`. A partition table counts in the disk's logical sectors, so read an MBR at the size the image
+declares:
+
+```text
+let image = vhdkit::disk::Image::open(source, &vhdkit::disk::OpenOptions::new())?;
+let disk = diskkit::vhdx::VhdxDisk::new(image);
+let sector = disk.image().logical_sector_size() as usize; // 512 or 4096
+let table = diskkit::readers::read_mbr_with_block_size(&disk, sector, Caps::default())?;
+```
+
 Command-line front ends live in separate crates, so this one keeps no I/O: `diskkit-cli/` (`diskkit-cli inspect <image>` lists the partitions of a raw image as a table or one line of JSON) and `diskkit-vhdx-cli/` (the same for a `.vhdx`, through `vhdkit`, which must sit next to this repository). See `docs/cli.md`.
 
 ## Develop
@@ -58,6 +70,7 @@ cargo test --all-features
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
 ```
 
-The last three repeat the gates with `--all-features`: `FileSource` and its test are behind `std`. Tests that need a real
+The last three repeat the gates with `--all-features`: `FileSource` and its test are behind `std`, `VhdxDisk` and its
+test behind `vhdkit`. Tests that need a real
 disk are gated on `DISKKIT_REAL_GPT_DIR` and pass without checking anything when it is unset. Minimum supported Rust
 version: 1.85 (see `docs/msrv.md`). Contributing: `CONTRIBUTING.md`. Release notes: `CHANGELOG.md`.

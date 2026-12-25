@@ -166,7 +166,10 @@ fn main() -> ExitCode {
         );
         return ExitCode::from(3);
     }
-    let report = inspect(&VirtualDisk(image), &args.options);
+    // An MBR counts in the disk's logical sectors, which the image declares: 512 or 4096 (`vhdkit` refuses others).
+    let mut options = args.options;
+    options.mbr_block_size = image.logical_sector_size() as usize;
+    let report = inspect(&VirtualDisk(image), &options);
     let text = if args.json {
         let mut s = report.render_json();
         s.push('\n');

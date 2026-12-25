@@ -6,6 +6,8 @@
 #![allow(dead_code)]
 
 pub mod gpt4096;
+#[cfg(feature = "vhdkit")]
+pub mod vhdx;
 
 // A 512-byte block with the 0xAA55 signature (byte 510 = 0x55, byte 511 = 0xAA) and nothing else.
 pub fn blank_mbr() -> [u8; 512] {

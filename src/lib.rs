@@ -11,6 +11,8 @@ pub mod part;
 pub mod probe;
 pub mod readers;
 pub mod source;
+#[cfg(feature = "vhdkit")]
+pub mod vhdx;
 
 pub use guid::Guid;
 pub use source::{ByteSource, Slice};

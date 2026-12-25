@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- New `vhdkit` feature, off by default: `vhdx::VhdxDisk` presents the virtual disk of an opened `vhdkit` image as a
+  `ByteSource` (`vhdx.consumer`). It adds the crate's one, optional, dependency (`vhdkit` 0.1.1, Apache-2.0, MSRV 1.85);
+  `diskkit::vhdx::vhdkit` re-exports it. `vhdkit` does not depend on `diskkit`. Tested on hand-built images only.
+- `diskkit-vhdx-cli`: an MBR is read at the logical sector size the VHDX declares. Before, a 4096-byte-sector disk was
+  read at 512 and its partition offsets and lengths came out eight times too small.
+
 ## Unreleased (after 0.1.0)
 
 ## 0.2.0 - 2026-12-21

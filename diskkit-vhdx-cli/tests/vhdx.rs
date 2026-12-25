@@ -64,6 +64,22 @@ fn a_fixed_style_vhdx_with_an_mbr_is_read_through_the_virtual_disk() {
     );
 }
 
+/// The same record on a disk that declares 4096-byte logical sectors: it counts in those, so sector 8 is byte 32768.
+#[test]
+fn an_mbr_counts_in_the_vhdx_logical_sector_size() {
+    let d = Dir::new("mbr4096");
+    let p = d.0.join("m.vhdx");
+    let mut b = ImageBuilder::new(MB, 1 << 20, 4096);
+    b.present_block(0, mbr_sector);
+    std::fs::write(&p, b.build()).unwrap();
+    let out = run(&["inspect", "--format", "json", p.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "{\"kind\":\"mbr\",\"block_size\":4096,\"disk_bytes\":1048576,\"partitions\":[{\"index\":0,\"offset\":32768,\"len\":65536,\"type\":\"83\",\"name\":null}],\"gpt\":null,\"notes\":[]}\n"
+    );
+}
+
 #[test]
 fn an_empty_virtual_disk_is_not_a_partition_table() {
     let d = Dir::new("empty");

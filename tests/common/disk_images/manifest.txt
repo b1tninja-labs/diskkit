@@ -1,0 +1,45 @@
+# The images of tests/disk_images.rs, in bytes. Lines are whitespace separated:
+#   image FILE BLOCK_SIZE KIND GPT_COPY
+#   part  FILE START LENGTH TYPE
+# BLOCK_SIZE is the disk's logical block size: serve the file with it (fakedisk `--block-size`), and give it to
+# `diskkit-cli inspect --block-size` for an MBR. KIND is gpt, mbr, apm, hybrid or protective_without_gpt (the last two
+# are not read; the CLI reports kind "none" and exits 2). GPT_COPY is the copy a reader uses: primary, backup_only or -.
+# Partitions are in the order `diskkit-cli` lists them: MBR primaries (the extended one included), then logicals.
+
+image mbr-512.img 512 mbr -
+part mbr-512.img 1048576 1048576 83
+part mbr-512.img 2097152 6291456 0f
+part mbr-512.img 3145728 1048576 83
+part mbr-512.img 5242880 1048576 82
+part mbr-512.img 7340032 524288 07
+
+image mbr-4096.img 4096 mbr -
+part mbr-4096.img 262144 262144 83
+part mbr-4096.img 524288 7864320 0f
+part mbr-4096.img 786432 524288 83
+part mbr-4096.img 1572864 524288 82
+part mbr-4096.img 2359296 262144 07
+
+image gpt-512.img 512 gpt primary
+part gpt-512.img 17408 1536 c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+part gpt-512.img 19456 1536 c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+
+image gpt-4096.img 4096 gpt primary
+part gpt-4096.img 1048576 2097152 c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+part gpt-4096.img 3145728 4194304 0fc63daf-8483-4772-8e79-3d69d8477de4
+
+image gpt-512-damaged-primary.img 512 gpt backup_only
+part gpt-512-damaged-primary.img 17408 1536 c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+part gpt-512-damaged-primary.img 19456 1536 c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+
+image gpt-4096-damaged-primary.img 4096 gpt backup_only
+part gpt-4096-damaged-primary.img 1048576 2097152 c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+part gpt-4096-damaged-primary.img 3145728 4194304 0fc63daf-8483-4772-8e79-3d69d8477de4
+
+image apm.img 512 apm -
+part apm.img 512 1536 Apple_partition_map
+part apm.img 2048 10240 Apple_HFS
+
+image hybrid.img 512 hybrid -
+
+image protective-without-gpt.img 512 protective_without_gpt -

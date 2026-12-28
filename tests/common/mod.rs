@@ -5,7 +5,10 @@
 //! Apple's `IOApplePartitionScheme` source (`docs/sources.md`); no specification states any of the three.
 #![allow(dead_code)]
 
+pub mod apm_disk;
 pub mod gpt4096;
+pub mod gpt_disk;
+pub mod mbr_disk;
 #[cfg(feature = "vhdkit")]
 pub mod vhdx;
 

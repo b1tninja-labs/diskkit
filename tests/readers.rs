@@ -12,8 +12,6 @@ use diskkit::readers::{Caps, ReadError, read_apm, read_mbr};
 use diskkit::source::{self, ByteSource};
 use diskkit::{apm, mbr};
 
-const DISK_BLOCKS: usize = 64;
-
 fn r(offset: u64, len: u64) -> ByteRange {
     ByteRange { offset, len }
 }
@@ -48,28 +46,6 @@ fn mbr_image(with_extended: bool) -> Vec<u8> {
             }
         }
     }
-    img
-}
-
-fn be_entry(img: &mut [u8], lba: usize, map: u32, start: u32, count: u32, name: &str, ty: &str) {
-    let o = lba * 512;
-    img[o..o + 2].copy_from_slice(&0x504Du16.to_be_bytes());
-    img[o + 4..o + 8].copy_from_slice(&map.to_be_bytes());
-    img[o + 8..o + 12].copy_from_slice(&start.to_be_bytes());
-    img[o + 12..o + 16].copy_from_slice(&count.to_be_bytes());
-    img[o + 16..o + 16 + name.len()].copy_from_slice(name.as_bytes());
-    img[o + 48..o + 48 + ty.len()].copy_from_slice(ty.as_bytes());
-}
-
-/// 64 blocks; block 0 a Driver Descriptor Record, blocks 1..=3 the map: the map itself, `Apple_HFS`, `Apple_Free`.
-fn apm_image() -> Vec<u8> {
-    let mut img = vec![0u8; DISK_BLOCKS * 512];
-    img[0..2].copy_from_slice(&0x4552u16.to_be_bytes());
-    img[2..4].copy_from_slice(&512u16.to_be_bytes());
-    img[4..8].copy_from_slice(&64u32.to_be_bytes());
-    be_entry(&mut img, 1, 3, 1, 3, "Apple", "Apple_partition_map");
-    be_entry(&mut img, 2, 3, 4, 20, "Main", "Apple_HFS");
-    be_entry(&mut img, 3, 3, 24, 40, "", "Apple_Free");
     img
 }
 
@@ -130,6 +106,7 @@ fn mbr_three_link_extended_chain() {
 }
 
 mod common;
+use common::apm_disk::{DISK_BLOCKS, apm_image, be_entry};
 
 /// 200-block disk: one extended primary at blocks 10..160, then EBR sectors at the given absolute LBAs, each as
 /// `(ebr_lba, logical (rel_start, size), link (abs lba, size))`. Hand-built from docs/sources.md (second pass): record 1
@@ -532,6 +509,10 @@ fn mbr_record_past_the_source_end_is_reported_by_validation() {
 /// check in `docs/sources.md`.
 mod gpt_reads {
     use super::Counting;
+    use super::common::gpt_disk::{
+        Layout, crc_reference, damage_primary_header, disk, disk_with, entry, full_512, full_4096,
+        header, put, small,
+    };
     use core::cell::Cell;
     use diskkit::gpt::{Error as GptError, Used};
     use diskkit::probe::BlockSize;
@@ -540,136 +521,6 @@ mod gpt_reads {
     };
     use diskkit::source::{self, ByteSource};
 
-    const ESP: [u8; 16] = [
-        0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9,
-        0x3B,
-    ];
-
-    /// Bit-by-bit CRC-32 (reflected 0xEDB88320, init and final XOR 0xFFFFFFFF), independent of the crate's table
-    /// (the same reference as `tests/gpt.rs`).
-    fn crc_reference(data: &[u8]) -> u32 {
-        let mut c = 0xFFFF_FFFFu32;
-        for &b in data {
-            c ^= u32::from(b);
-            for _ in 0..8 {
-                c = if c & 1 != 0 {
-                    0xEDB8_8320 ^ (c >> 1)
-                } else {
-                    c >> 1
-                };
-            }
-        }
-        !c
-    }
-
-    fn put(buf: &mut [u8], off: usize, bytes: &[u8]) {
-        buf[off..off + bytes.len()].copy_from_slice(bytes);
-    }
-
-    /// A used 128-byte entry from `start` to `end` inclusive.
-    fn entry(start: u64, end: u64, tag: u8) -> Vec<u8> {
-        let mut e = vec![0u8; 128];
-        put(&mut e, 0, &ESP);
-        put(&mut e, 16, &[tag; 16]);
-        put(&mut e, 32, &start.to_le_bytes());
-        put(&mut e, 40, &end.to_le_bytes());
-        e
-    }
-
-    /// Where the pieces of a [`disk`] sit, in blocks.
-    #[derive(Clone, Copy)]
-    struct Layout {
-        bs: usize,
-        total: usize,
-        count: u32,
-        first: u64,
-        last_usable: u64,
-        backup_array: u64,
-        last: u64,
-    }
-
-    fn layout(bs: usize, total: usize, count: u32) -> Layout {
-        let abl = (count as usize * 128).div_ceil(bs) as u64;
-        let last = total as u64 - 1;
-        Layout {
-            bs,
-            total,
-            count,
-            first: 2 + abl,
-            last_usable: last - abl - 1,
-            backup_array: last - abl,
-            last,
-        }
-    }
-
-    /// Write a header (own CRCs) at block `my`, with its array at `array_lba`.
-    fn header(img: &mut [u8], l: Layout, my: u64, alt: u64, array_lba: u64, array_crc: u32) {
-        let o = usize::try_from(my).unwrap() * l.bs;
-        let b = &mut img[o..o + l.bs];
-        put(b, 0, b"EFI PART");
-        put(b, 8, &0x0001_0000u32.to_le_bytes());
-        put(b, 12, &92u32.to_le_bytes());
-        put(b, 24, &my.to_le_bytes());
-        put(b, 32, &alt.to_le_bytes());
-        put(b, 40, &l.first.to_le_bytes());
-        put(b, 48, &l.last_usable.to_le_bytes());
-        put(b, 56, &[0x11; 16]);
-        put(b, 72, &array_lba.to_le_bytes());
-        put(b, 80, &l.count.to_le_bytes());
-        put(b, 84, &128u32.to_le_bytes());
-        put(b, 88, &array_crc.to_le_bytes());
-        put(b, 16, &[0; 4]);
-        let crc = crc_reference(&b[..92]);
-        put(b, 16, &crc.to_le_bytes());
-    }
-
-    /// A GPT disk: block 1 the primary header, its array at block 2, the backup array and header at the end. The
-    /// `entries` fill the array from slot 0.
-    fn disk_with(l: Layout, entries: &[Vec<u8>]) -> Vec<u8> {
-        let mut img = vec![0u8; l.total * l.bs];
-        let mut array = vec![0u8; l.count as usize * 128];
-        for (i, e) in entries.iter().enumerate() {
-            put(&mut array, i * 128, e);
-        }
-        let crc = crc_reference(&array);
-        put(&mut img, 2 * l.bs, &array);
-        put(
-            &mut img,
-            usize::try_from(l.backup_array).unwrap() * l.bs,
-            &array,
-        );
-        header(&mut img, l, 1, l.last, 2, crc);
-        header(&mut img, l, l.last, 1, l.backup_array, crc);
-        img
-    }
-
-    /// Two used entries: `first..=first+2` and `first+4..=first+6`.
-    fn disk(l: Layout) -> Vec<u8> {
-        disk_with(
-            l,
-            &[
-                entry(l.first, l.first + 2, 0x21),
-                entry(l.first + 4, l.first + 6, 0x22),
-            ],
-        )
-    }
-
-    /// 80 blocks of 512 bytes with the 16,384-byte array (128 entries), the shape Windows writes.
-    fn full_512() -> Layout {
-        layout(512, 80, 128)
-    }
-    /// 24 blocks of 4096 bytes with the same 16,384-byte array.
-    fn full_4096() -> Layout {
-        layout(4096, 24, 128)
-    }
-    /// A small disk (4 entries, 16 blocks) for sweeps.
-    fn small(bs: usize) -> Layout {
-        layout(bs, 16, 4)
-    }
-
-    fn damage_primary_header(img: &mut [u8], l: Layout) {
-        img[l.bs + 40] ^= 1; // FirstUsableLBA: the header CRC no longer matches
-    }
     fn damage_backup_header(img: &mut [u8], l: Layout) {
         img[usize::try_from(l.last).unwrap() * l.bs + 40] ^= 1;
     }
@@ -1078,6 +929,7 @@ mod gpt_reads {
 
 /// The logical partition types and APM strings the readers carry (`MbrTable::logical_types`, `ApmTable::labels`).
 mod labels {
+    use super::common::mbr_disk::{sfdisk_4k_image, sfdisk_image};
     use super::{apm_image, be_entry, mbr_image};
     use diskkit::part::ByteRange;
     use diskkit::readers::{Caps, ReadError, read_apm, read_mbr, read_mbr_with_block_size};
@@ -1120,56 +972,9 @@ mod labels {
         assert_eq!(t.labels[1].type_name(), b"Apple_HFS");
     }
 
-    /// Bytes 440..512 of the only non-zero sectors of an 8 MiB image partitioned by `sfdisk` (util-linux 2.42.4, Arch
-    /// Linux under WSL, 2026-12-13); every other byte of the image was zero. It was a plain file, made with
-    /// `truncate -s 8M disk.img` and this script on `sfdisk --no-reread --no-tell-kernel disk.img`:
-    ///
-    /// ```text
-    /// label: dos
-    /// label-id: 0x1234abcd
-    /// unit: sectors
-    /// start=2048, size=2048, type=83
-    /// start=4096, size=12288, type=f
-    /// start=6144, size=2048, type=83
-    /// start=10240, size=2048, type=82
-    /// start=14336, size=1024, type=7
-    /// ```
-    const SFDISK_SECTORS: [(usize, &str); 4] = [
-        (
-            0,
-            "cdab34120000002021008341010000080000000800000041\
-             02000f050401001000000030000000000000000000000000\
-             0000000000000000000000000000000000000000000055aa",
-        ),
-        (
-            4096,
-            "000000000000006122008382020000080000000800000082\
-             030005c30300001000000010000000000000000000000000\
-             0000000000000000000000000000000000000000000055aa",
-        ),
-        (
-            8192,
-            "00000000000000a2230082c30300000800000008000000c3\
-             040005f3330000200000000c000000000000000000000000\
-             0000000000000000000000000000000000000000000055aa",
-        ),
-        (
-            12288,
-            "00000000000000e3240007f3330000080000000400000000\
-             000000000000000000000000000000000000000000000000\
-             0000000000000000000000000000000000000000000055aa",
-        ),
-    ];
-
     #[test]
     fn sfdisk_written_logical_partitions() {
-        let mut img = vec![0u8; 16384 * 512];
-        for (lba, hex) in SFDISK_SECTORS {
-            assert_eq!(hex.len(), 2 * 72, "sector {lba}");
-            for i in 0..72 {
-                img[lba * 512 + 440 + i] = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap();
-            }
-        }
+        let img = sfdisk_image();
         let t = read_mbr(&img[..], Caps::default()).unwrap();
         // What `sfdisk -d` printed for the same image.
         assert_eq!(t.disk_signature, 0x1234_abcd_u32.to_le_bytes());
@@ -1188,62 +993,6 @@ mod labels {
             [at(6144, 2048), at(10240, 2048), at(14336, 1024)]
         );
         assert_eq!(t.logical_types, [0x83, 0x82, 0x07]);
-    }
-
-    /// Bytes 440..512 of the only non-zero blocks of an 8 MiB image with **4096-byte logical sectors**, partitioned by
-    /// `sfdisk` (util-linux 2.42.4, Arch Linux under WSL, 2026-12-19); every other byte of the image was zero. It was a
-    /// plain file in a temporary directory, made with `truncate -s 8M disk.img` and this script on
-    /// `sfdisk --sector-size 4096 --no-reread --no-tell-kernel disk.img`:
-    ///
-    /// ```text
-    /// label: dos
-    /// label-id: 0x1234abcd
-    /// unit: sectors
-    /// start=64, size=64, type=83
-    /// start=128, size=1920, type=f
-    /// start=192, size=128, type=83
-    /// start=384, size=128, type=82
-    /// start=576, size=64, type=7
-    /// ```
-    ///
-    /// `sfdisk` placed the EBRs at blocks 128, 383 and 575 (4096-byte blocks); `sfdisk --sector-size 4096 -d` printed the
-    /// five ranges asserted below.
-    const SFDISK_4K_BLOCKS: [(usize, &str); 4] = [
-        (
-            0,
-            "cdab34120000000102008302020040000000400000000002\
-             03000f202000800000008007000000000000000000000000\
-             0000000000000000000000000000000000000000000055aa",
-        ),
-        (
-            128,
-            "000000000000000304008305050040000000800000000006\
-             060005080800ff0000008100000000000000000000000000\
-             0000000000000000000000000000000000000000000055aa",
-        ),
-        (
-            383,
-            "000000000000000607008208080001000000800000000009\
-             0900050a0a00bf0100004100000000000000000000000000\
-             0000000000000000000000000000000000000000000055aa",
-        ),
-        (
-            575,
-            "00000000000000090a00070a0a0001000000400000000000\
-             000000000000000000000000000000000000000000000000\
-             0000000000000000000000000000000000000000000055aa",
-        ),
-    ];
-
-    fn sfdisk_4k_image() -> Vec<u8> {
-        let mut img = vec![0u8; 2048 * 4096];
-        for (lba, hex) in SFDISK_4K_BLOCKS {
-            assert_eq!(hex.len(), 2 * 72, "block {lba}");
-            for i in 0..72 {
-                img[lba * 4096 + 440 + i] = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap();
-            }
-        }
-        img
     }
 
     #[test]

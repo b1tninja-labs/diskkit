@@ -67,7 +67,7 @@ Cargo packages a path dependency. Documents edited after the release differ from
 version. `.cargo_vcs_info.json` records commit `3fee665` for `diskkit`, `62b3ea6` for `diskkit-cli` and `a073aee` for
 `diskkit-vhdx-cli`.
 
-**`diskkit-vhdx-cli` and further publishes.** It is not in the workflow: a CI checkout has no sibling `vhdkit` and the
+**`diskkit-vhdx-cli` and further publishes.** It is not in the release workflow, which checks out no sibling `vhdkit` (`ci.yml` does, to test it), and the
 workflow's version check does not cover it. A new version is a manual `cargo publish` from `diskkit-vhdx-cli/` after the
 `diskkit` and `diskkit-cli` it requires are on crates.io, with `vhdkit` checked out as a sibling. Its `vhdkit`
 requirement is `0.1.0`, which the registry satisfies (0.1.0 and 0.1.1 are there). `tests/vhdx.rs` includes a file from

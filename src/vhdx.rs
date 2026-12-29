@@ -14,7 +14,9 @@ pub use vhdkit;
 /// image.
 ///
 /// Any opened [`Image`] is accepted. One with a parent chain (`Image::open_chain`) reads through it. A differencing
-/// image opened without its parent gives [`source::Error::Source`] for bytes that only the parent holds, never zeros.
+/// image opened without its parent gives [`source::Error::Source`] for bytes that only the parent holds, never zeros. [`read_gpt`](crate::readers::read_gpt)
+/// takes a copy it cannot read for a damaged one, so on such an image it can still return the other copy, if the child
+/// holds it (`used`, `primary_fault` and `backup_fault` say so); check `image().parent()` where that must not happen.
 ///
 /// A partition table counts in the disk's logical sectors, so read an MBR with
 /// [`read_mbr_with_block_size`](crate::readers::read_mbr_with_block_size) at

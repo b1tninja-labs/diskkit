@@ -8,6 +8,7 @@
 pub mod apm_disk;
 pub mod gpt4096;
 pub mod gpt_disk;
+pub mod images;
 pub mod mbr_disk;
 #[cfg(feature = "vhdkit")]
 pub mod vhdx;

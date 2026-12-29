@@ -379,8 +379,9 @@ fn try_patches(
         let _context = Context(name, patches, false);
         check_all(img, seen);
     }
-    if let Some((header, bs)) = table.gpt
-        && img[header..].starts_with(b"EFI PART")
+    if let Some((header, bs)) = table
+        .gpt
+        .filter(|&(header, _)| img[header..].starts_with(b"EFI PART"))
     {
         // The two CRC fields, so that they can be put back.
         let crcs = [16, 88].map(|f| (header + f, le32(img, header + f)));

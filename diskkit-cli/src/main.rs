@@ -5,11 +5,17 @@
 //!
 //! Exit codes: 0 read; 1 usage or I/O error (nothing on stdout); 2 not a recognised partition table (report still
 //! printed); 3 a table was detected but refused, a cap was hit or a read failed (report printed, reason in `notes`).
+//!
+//! With the `vhdkit` feature a path ending in `.vhdx` is read as a VHDX and the report is of its virtual disk. A VHDX
+//! that is refused (invalid, a parent chain, unreadable) is exit 3 with one line on stderr and nothing on stdout.
 
 use std::io::Write as _;
 use std::process::ExitCode;
 
 use diskkit_cli::{FileSource, Options, inspect};
+
+#[cfg(feature = "vhdkit")]
+mod vhdx;
 
 const USAGE: &str = "usage: diskkit-cli inspect [--format table|json] [--block-size 512|4096] [--max-array-bytes N] [--max-links N] <path>";
 
@@ -17,6 +23,9 @@ struct Args {
     options: Options,
     json: bool,
     path: String,
+    /// `--block-size` was given; a VHDX states its own, so the two do not mix.
+    #[cfg(feature = "vhdkit")]
+    block_given: bool,
 }
 
 fn number<T: std::str::FromStr>(it: &mut std::slice::Iter<'_, String>) -> Result<T, String> {
@@ -90,6 +99,8 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         options,
         json,
         path,
+        #[cfg(feature = "vhdkit")]
+        block_given: seen_block,
     })
 }
 
@@ -121,6 +132,23 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    #[cfg(feature = "vhdkit")]
+    let report = if vhdx::is_vhdx(&args.path) {
+        if args.block_given {
+            diagnostic("--block-size does not apply to a VHDX, which states its own");
+            return ExitCode::from(1);
+        }
+        match vhdx::inspect_vhdx(source, &args.options) {
+            Ok(r) => r,
+            Err(m) => {
+                diagnostic(&m);
+                return ExitCode::from(3);
+            }
+        }
+    } else {
+        inspect(&source, &args.options)
+    };
+    #[cfg(not(feature = "vhdkit"))]
     let report = inspect(&source, &args.options);
     let text = if args.json {
         let mut s = report.render_json();

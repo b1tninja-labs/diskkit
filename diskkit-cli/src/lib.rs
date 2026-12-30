@@ -2,7 +2,7 @@
 //! [`Report`]. `docs/cli.md` is the contract.
 //!
 //! The file is opened by [`FileSource`], `diskkit`'s read-only adapter (its `std` feature), re-exported here.
-//! [`inspect`] itself takes any [`ByteSource`], so the VHDX front end (`diskkit-vhdx-cli`) reuses it over a virtual disk.
+//! [`inspect`] itself takes any [`ByteSource`], so the `vhdkit` feature of the binary runs it over the virtual disk of a VHDX.
 
 use std::fmt::Write as _;
 

@@ -1,14 +1,13 @@
 # Command-line front ends
 
-Two binaries look at the partition table of one disk image and print what they find. Both are separate crates, outside
-the root package, so the `diskkit` library keeps `unsafe` forbidden and does no I/O (`AGENTS.md`, invariant 2). Both are
-published on crates.io at 0.2.0 (2026-12-21; 0.1.0 from 2026-12-05 is still there; `docs/publishing.md`). They follow the shape of `vhdkit-cli` (one bounded, read-only look at one file), but the output
+One binary looks at the partition table of one disk image and prints what it finds. It is a separate crate, outside
+the root package, so the `diskkit` library keeps `unsafe` forbidden and does no I/O (`AGENTS.md`, invariant 2). It is
+published on crates.io at 0.2.0 (2026-12-21; 0.1.0 from 2026-12-05 is still there; `docs/publishing.md`). It follows the shape of `vhdkit-cli` (one bounded, read-only look at one file), but the output
 format is their own.
 
 | Binary | Crate | Looks at | Status |
 |---|---|---|---|
-| `diskkit-cli` | `diskkit-cli/` | a raw disk image file | exists |
-| `diskkit-vhdx` | `diskkit-vhdx-cli/` | the virtual disk inside a fixed or dynamic VHDX | exists; building from a checkout needs a sibling `vhdkit` |
+| `diskkit-cli` | `diskkit-cli/` | a raw disk image file; with the `vhdkit` feature also the virtual disk inside a `.vhdx` | exists |
 
 ## `diskkit-cli`
 
@@ -47,7 +46,7 @@ One line, one object, fields in this order, then a newline:
 |---|---|---|
 | `kind` | `"gpt"`, `"mbr"`, `"apm"` or `"none"` | what was read |
 | `block_size` | a number or `null` | logical block size: GPT as probed, MBR as given by `--block-size` (default 512), APM the map's block size, `null` for `none` |
-| `disk_bytes` | number | length of the file (of the virtual disk for `diskkit-vhdx`) |
+| `disk_bytes` | number | length of the file (of the virtual disk for a VHDX) |
 | `partitions` | array | see below; at most 1024 |
 | `gpt` | object or `null` | GPT only: `used` is `"primary"`, `"backup_only"` or `"primary_only"` (which copy the reader chose); `agree` is `true` or `false` when both copies were valid and `null` otherwise |
 | `notes` | array of strings | remarks and, on exit 3, the reason (`error: ...`) |
@@ -140,49 +139,44 @@ Python's `json` module when `python3` or `python` is on the path), and `--block-
 
 ## `diskkit-vhdx`
 
-    diskkit-vhdx inspect [--format table|json] [--max-array-bytes N] [--max-links N] <file.vhdx>
+Folded into `diskkit-cli` (not yet released). The `diskkit-vhdx` binary and the `diskkit-vhdx-cli` crate are no longer
+in the tree; their 0.1.0 and 0.2.0 releases stay on crates.io.
 
-The same flags, output and exit codes as `diskkit-cli`, over the **virtual disk** of one VHDX file: the partition table
-inside the image, not the container. It opens the file read-only by positioned reads (`diskkit_cli::FileSource`), opens
-it with `vhdkit::disk::Image::open`, wraps the image in an adapter that implements `diskkit::ByteSource` (length is the
-image's `virtual_size`, `read_at` forwards to `Image::read_at`, out-of-range reads map to
-`source::Error::OutOfRange` and any other `vhdkit` error to `source::Error::Source`), and calls
-`diskkit_cli::inspect` and the same renderers. `disk_bytes` is the virtual size.
+    cargo run --features vhdkit -- inspect [--format table|json] [--max-array-bytes N] [--max-links N] <file.vhdx>
 
-Differences in exit codes: a file that is not a usable VHDX (invalid, truncated, unsupported), and a **differencing VHDX
-(one with a parent)**, are exit 3 with one line on stderr and nothing on stdout. A parent chain is refused rather than
-guessed: it would need a path from the image's own parent locator, which is untrusted text, and the tool opens no other
-file. `vhdkit` does not replay a pending log; neither does this tool.
+With the `vhdkit` feature, a path whose extension is `.vhdx` (any case) is opened with `vhdkit::disk::Image::open` over
+the read-only `FileSource` and inspected through `diskkit::vhdx::VhdxDisk`, so the report is of the **virtual disk** and
+`disk_bytes` is its size. An MBR is read at the logical sector size the VHDX declares, and `--block-size` is refused
+(exit 1). A file that is not a usable VHDX and a **differencing VHDX (one with a parent)** are exit 3 with one line on
+stderr and nothing on stdout: a parent chain would need a path from the image's own parent locator, which is untrusted
+text, and the tool opens no other file. A pending log is not replayed. Without the feature a `.vhdx` is read as a raw
+file, as before.
+
+One difference from `diskkit-vhdx` 0.2.0: any `vhdkit` read error inside the virtual disk, a truncated file included,
+is now a failed read and no longer an out-of-range one.
 
 ### Why a second crate
 
-`diskkit-vhdx-cli/Cargo.toml` depends on `vhdkit = { version = "0.1.0", path = "../../vhdkit" }`: a checkout uses the
-path, so it builds only when `vhdkit` is checked out beside `diskkit`, and the published crate takes `vhdkit` from
-crates.io. Cargo reads every path dependency of a manifest it builds, so putting it in `diskkit-cli` (or in the root
-crate, even as an optional feature) would make a clone without the sibling fail to resolve. As a separate crate with its
-own `[workspace]`, it is built only on purpose: a clone without `vhdkit` builds the root crate and `diskkit-cli`, and the
-default gates never see it. `vhdkit` is on crates.io, so the dependency could drop its path and the seam fold into
-`diskkit-cli` behind a feature; that is the owner's decision.
+It was split because it took `vhdkit` by path from a sibling checkout. `diskkit` now takes `vhdkit` from the registry
+behind a feature, so the reason is gone.
 
 ### Tests
 
-`diskkit-vhdx-cli/tests/vhdx.rs` includes `vhdkit`'s own hand-built image writer by path
-(`../../../vhdkit/tests/common/mod.rs`, which `vhdkit` builds from its `docs/sources.md`; it is not a capture of a
-Windows image) and writes small VHDX files with one present block: an MBR in virtual sector 0 (exit 0, the exact JSON), an
-empty disk (exit 2), a differencing child (exit 3, stderr names it), a file of zeros (exit 3), a missing file and no
-arguments (exit 1). One more test runs only when `DISKKIT_VHDX_TEST_IMAGE` names a real VHDX; unset, it returns at once.
-The owner runs the real-image check.
+`diskkit-cli/tests/vhdx.rs` runs the binary over images from the library's own builder (`tests/common/vhdx.rs`, after
+`vhdkit`'s test writer; not written by Windows): an MBR at 512 and 4096 bytes (exit 0, the exact JSON), an empty disk
+(exit 2), a differencing child, a file of zeros (exit 3), a missing file and `--block-size` (exit 1). One more test runs
+only when `DISKKIT_VHDX_TEST_IMAGE` names a real VHDX.
 
 ## Plan and status
 
 | Item | State |
 |---|---|
 | `diskkit-cli inspect`, JSON and table, caps, exit codes, tests | exists |
-| `diskkit-vhdx inspect` over a non-differencing VHDX, exit-3 refusal of a parent, tests | exists |
+| `.vhdx` input behind the `vhdkit` feature, exit-3 refusal of a parent, tests | exists |
 | Real-image check of either binary | left (owner) |
 | MBR logical partition types (`MbrTable::logical_types`) | exists |
 | APM names and types without re-reading the map (`ApmTable::labels`) | exists |
-| Register both crates in `PORTFOLIO.md` / `projecthub` and CI | left (coordinator) |
+| Register the crates in `PORTFOLIO.md` / `projecthub` | left (coordinator) |
 | `--block-size` (512 or 4096) for MBR | exists (2026-12-19) |
 | `--max-apm-blocks`, a differencing chain with an explicit `--parent` | left, not planned |
-| Linux run of either binary | `diskkit-cli` tests and a run on an `sfdisk`-written image (WSL, 2026-12-13); `diskkit-vhdx` left |
+| Linux run | `diskkit-cli` tests and a run on an `sfdisk`-written image (WSL, 2026-12-13); `.vhdx` input runs in CI's tests |

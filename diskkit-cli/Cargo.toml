@@ -17,6 +17,11 @@ path = "src/lib.rs"
 name = "diskkit-cli"
 path = "src/main.rs"
 
+[features]
+# Also read a `.vhdx`: the partition table of the virtual disk inside it, through `diskkit`'s `vhdkit` adapter
+# (`vhdkit` is Apache-2.0, MSRV 1.85). Off by default. It needs a `diskkit` release that has the feature.
+vhdkit = ["diskkit/vhdkit"]
+
 [dependencies]
 diskkit = { version = "0.2.0", path = "..", features = ["std"] }
 

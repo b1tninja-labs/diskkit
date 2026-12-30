@@ -43,33 +43,11 @@ jobs:
         with:
           components: rustfmt, clippy
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets --all-features -- -D warnings
-      - run: cargo test --all-features
-      - run: cargo doc --no-deps
-        env:
-          RUSTDOCFLAGS: -D warnings
-  vhdx-cli:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: diskkit/diskkit-vhdx-cli
-    steps:
-      # The crate takes `vhdkit` by path from `../../vhdkit`, so the two repositories are checked out side by side.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          path: diskkit
-      # Pinned, so a change in `vhdkit` cannot turn this repository red. Move the pin on purpose.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          repository: b1tninja-labs/vhdkit
-          ref: a0363c421e90be290fb8c8200f2553bd0937e1cc
-          path: vhdkit
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - run: cargo fmt --check
+      # Without and with the `vhdkit` feature: the first build has no third-party code.
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
-      - run: cargo doc --no-deps
+      - run: cargo clippy --all-targets --all-features -- -D warnings
+      - run: cargo test --all-features
+      - run: cargo doc --no-deps --all-features
         env:
           RUSTDOCFLAGS: -D warnings

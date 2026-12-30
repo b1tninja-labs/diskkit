@@ -5,7 +5,7 @@ Partition Map), a probe, and a partition as a byte range of the disk. The crate 
 hand it bytes through the `ByteSource` trait and it hands back byte ranges. It sits between a container reader such as
 `vhdkit` and a file-system reader.
 
-Status: `0.2.0` of `diskkit`, `diskkit-cli` and `diskkit-vhdx-cli` is on crates.io. The tree has changes since that are
+Status: `0.2.0` of `diskkit` and `diskkit-cli` is on crates.io. The tree has changes since that are
 not released (`CHANGELOG.md`, "Unreleased"), the `vhdkit` feature among them. Read-only. The GPT reader is checked against
 a real Windows-written disk (512-byte blocks) and an `sfdisk`-written 4096-byte-block disk; the MBR reader rests on
 util-linux code, an `sfdisk`-written image and secondary descriptions; the Apple Partition Map reader's byte order and
@@ -56,7 +56,7 @@ let sector = disk.image().logical_sector_size() as usize; // 512 or 4096
 let table = diskkit::readers::read_mbr_with_block_size(&disk, sector, Caps::default())?;
 ```
 
-Command-line front ends live in separate crates, so this one keeps no I/O: `diskkit-cli/` (`diskkit-cli inspect <image>` lists the partitions of a raw image as a table or one line of JSON) and `diskkit-vhdx-cli/` (the same for a `.vhdx`, through `vhdkit`, which must sit next to this repository). See `docs/cli.md`.
+The command-line front end is a separate crate, so this one keeps no I/O: `diskkit-cli/` (`diskkit-cli inspect <image>` lists the partitions of a raw image as a table or one line of JSON; built with `--features vhdkit` it does the same for the virtual disk inside a `.vhdx`). See `docs/cli.md`.
 
 ## Develop
 

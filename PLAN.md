@@ -1,7 +1,7 @@
 # diskkit plan: the layer between an image and a file system
 
 Written 2026-12-04 at the owner's request; updated 2026-12-25. `diskkit` is built (M0 to M2; see `ROADMAP.md`), and
-`diskkit`, `diskkit-cli` and `diskkit-vhdx-cli` are on crates.io (0.2.0; 0.1.0 is still there). `ntfskit` and `wimkit` are other crates, not part of this one. This file
+`diskkit` and `diskkit-cli` are on crates.io (0.2.0; 0.1.0 is still there), as is `diskkit-vhdx-cli`, since folded into `diskkit-cli`. `ntfskit` and `wimkit` are other crates, not part of this one. This file
 is the layout for the whole image-to-file stack, so the four crates agree.
 
 ## The stack

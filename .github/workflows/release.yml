@@ -2,7 +2,7 @@ name: release
 # Publishes to crates.io with Trusted Publishing (OIDC): no API token is stored in this repository.
 # It runs only when a version tag is pushed, and only after the checks below pass and the `release` environment
 # (required reviewer, `v*` tag policy) is approved. See docs/publishing.md for the owner's steps.
-# Published: diskkit and diskkit-cli. diskkit-vhdx-cli is NOT published here (it depends on a sibling vhdkit by path).
+# Published: diskkit and diskkit-cli.
 #
 # Action pins, looked up with `gh api` (read-only) on 2026-12-19:
 #   actions/checkout          d23441a... is the v6 tag; v7.0.1 (2026-07-20) is the latest release. Older, left as is.
@@ -91,6 +91,8 @@ jobs:
         working-directory: diskkit-cli
         run: |
           cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
           cargo clippy --all-targets --all-features -- -D warnings
           cargo test --all-features
           RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
@@ -116,8 +118,7 @@ jobs:
           done
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
-      # Dependency order: the library first, then the command-line crate that depends on it. diskkit-vhdx-cli is not
-      # published from here: it depends on `vhdkit` by path (docs/publishing.md).
+      # Dependency order: the library first, then the command-line crate that depends on it.
       - run: cargo publish
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

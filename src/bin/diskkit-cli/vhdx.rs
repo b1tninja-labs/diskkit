@@ -4,13 +4,14 @@
 
 use std::path::Path;
 
+use diskkit::cli::{Options, Report, inspect};
+use diskkit::file::FileSource;
 use diskkit::source::{self, ByteSource};
 use diskkit::vhdx::VhdxDisk;
 use diskkit::vhdx::vhdkit::{
     self,
     disk::{Image, OpenOptions},
 };
-use diskkit_cli::{FileSource, Options, Report, inspect};
 
 /// Is `path` named as a VHDX? The choice is by extension, so it does not depend on the file's contents.
 pub fn is_vhdx(path: &str) -> bool {

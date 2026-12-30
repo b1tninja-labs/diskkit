@@ -1,17 +1,18 @@
 # Publishing to crates.io
 
-**State (2026-12-25).** `diskkit`, `diskkit-cli` and `diskkit-vhdx-cli` are on crates.io at **0.1.0** (2026-12-05) and
-**0.2.0** (2026-12-21, the owner's release), none yanked (read from `https://crates.io/api/v1/crates/<name>`). `diskkit-vhdx-cli` has since been folded into `diskkit-cli`; the two remaining
-manifests say `0.2.0`. A published version is immutable. There is no git tag, here or on `origin`
-(`git ls-remote --tags origin`), so `release.yml` has never run; crates.io records no trusted-publishing data for any of
-the six versions. No `Cargo.toml` has `publish = false` (owner decision, 2026-12-05).
+**State.** `diskkit`, `diskkit-cli` and `diskkit-vhdx-cli` are on crates.io at **0.1.0** (2026-12-05) and **0.2.0**
+(2026-12-21, the owner's release), none yanked (read on 2026-12-25 from `https://crates.io/api/v1/crates/<name>`). The two
+command-line crates have since been folded into `diskkit`'s `cli` feature, so only `diskkit` is published from now on. A
+published version is immutable. There is no git tag, here or on `origin` (`git ls-remote --tags origin`), so
+`release.yml` has never run; crates.io records no trusted-publishing data for any of the six versions. No `Cargo.toml`
+has `publish = false` (owner decision, 2026-12-05).
 
 **Owner choices still open** (none is decided here, and none is needed for 0.2.0 to work):
 
 1. Whether to yank 0.1.0 of any crate. Yanking hides a version from new resolution but does not delete it.
 2. Whether to tag `v0.2.0`. `release.yml` refuses a version that is already on crates.io, so pushing that tag would run
    the workflow and fail it in `verify`, by design. Nothing would be published.
-3. Trusted Publishing entries on crates.io for the crates the workflow publishes (`diskkit`, `diskkit-cli`; repository
+3. Trusted Publishing entries on crates.io for the crate the workflow publishes (`diskkit`; repository
    `b1tninja-labs/diskkit`, workflow `release.yml`, environment `release`). Whether the entries exist is not recorded and
    the public lookup does not say.
 
@@ -33,21 +34,14 @@ repository owner, the repository name, the workflow file name and, optionally, a
 
 ## Crates and publish order
 
-| Crate | Directory | Depends on | Publish |
-|---|---|---|---|
-| `diskkit` | `.` | nothing | first |
-| `diskkit-cli` | `diskkit-cli/` | `diskkit` by path and version (`features = ["std"]`) | second, once the matching `diskkit` is on crates.io (the workflow retries while the index catches up) |
-
-The two are separate crates, not one Cargo workspace, so the workflow publishes the root with `cargo publish` and the
-CLI with `cargo publish` from `diskkit-cli/`, not `cargo publish -p`. Moving to a workspace would be a layout change for the
-owner to decide; the order above would then be `cargo publish -p diskkit`, then `-p diskkit-cli`.
+One crate, `diskkit`, published by the workflow. `diskkit-cli` and `diskkit-vhdx-cli` are folded into it and are not
+published again. Their 0.1.0 and 0.2.0 stay on crates.io; whether to yank or deprecate them is the owner's call. Someone
+with `diskkit-cli` installed has to uninstall it (or pass `--force`) before `cargo install diskkit --features cli`,
+because both install a binary of that name.
 
 ### Path dependencies (changed 2026-12-05)
 
-The sibling dependency carries a `version` next to its `path` (a path **and** a version): `diskkit-cli` has
-`diskkit = { version = "0.2.0", path = "..", features = ["std"] }`. Cargo uses the path in a checkout and the version
-when packaging. `diskkit-cli`'s `vhdkit` feature is `diskkit/vhdkit`, which the published `diskkit` 0.2.0 does not have,
-so a real `cargo package` of `diskkit-cli` fails until a newer `diskkit` is published (the workflow's order does that).
+There are none now. The one dependency, `vhdkit`, comes from the registry.
 
 ### `cargo package` results (2026-12-05, nothing uploaded)
 
@@ -67,8 +61,6 @@ Cargo packages a path dependency. Documents edited after the release differ from
 version. `.cargo_vcs_info.json` records commit `3fee665` for `diskkit`, `62b3ea6` for `diskkit-cli` and `a073aee` for
 `diskkit-vhdx-cli`.
 
-**`diskkit-vhdx-cli` is folded into `diskkit-cli`** and is not published again. Its 0.1.0 and 0.2.0 stay on crates.io;
-whether to yank or deprecate them is the owner's call.
 
 ## One-time setup, in order (the owner does these)
 
@@ -122,22 +114,17 @@ images to a temp directory and delete them; nothing from a real disk ships.
 (0.1.0 and 0.2.0 are published, neither through this workflow. The steps below are for a later version; its number is
 the owner's.)
 
-Bump `version` in `Cargo.toml` and `diskkit-cli/Cargo.toml`, and the `diskkit` requirement in `diskkit-cli/Cargo.toml`,
-commit, tag `v<version>` and push the tag (the owner's step; neither this page nor an agent pushes it).
+Bump `version` in `Cargo.toml`, commit, tag `v<version>` and push the tag (the owner's step; neither this page nor an agent pushes it).
 `.github/workflows/release.yml`:
 
-- **verify** fails unless the tag is `vX.Y.Z` and equals the version of both `diskkit` and `diskkit-cli`, and
-  `diskkit-cli`'s `diskkit` requirement is `X.Y.Z` (or `^X.Y.Z`) with `features = ["std"]`;
-- **verify** fails when crates.io already has that version of either crate (a read-only request to
-  `https://crates.io/api/v1/crates/<name>/<version>` with a descriptive User-Agent; HTTP 404 passes, 200 fails, anything
+- **verify** fails unless the tag is `vX.Y.Z` and equals the version of `diskkit`;
+- **verify** fails when crates.io already has that version (a read-only request to
+  `https://crates.io/api/v1/crates/diskkit/<version>` with a descriptive User-Agent; HTTP 404 passes, 200 fails, anything
   else fails because the answer is unknown);
-- **verify** runs at least what `ci.yml` runs: fmt, clippy and test with and without `--all-features`, doc with
-  `-D warnings`, the MSRV (1.85) test, and the same for `diskkit-cli`; plus a real `cargo package`
-  for `diskkit`. For `diskkit-cli` it runs only `cargo package --list`: a real package build resolves `diskkit` from
-  crates.io, where the new version does not exist until the publish job has uploaded it;
+- **verify** runs at least what `ci.yml` runs: fmt, clippy and test with no feature, with all, and with `cli` alone, doc
+  with `-D warnings`, the MSRV (1.85) test, and a real `cargo package`;
 - **publish** waits for the `release` environment approval, repeats the version-exists check, takes a short-lived token
-  from `rust-lang/crates-io-auth-action` and runs `cargo publish` for the library and then, with retries while the index
-  catches up, for the CLI.
+  from `rust-lang/crates-io-auth-action` and runs `cargo publish`.
 
 A published version cannot be deleted from crates.io, only yanked, so these checks and the approval are the safety. The
 workflow has never run; nothing in it was exercised on a runner, and the shell and Python steps were checked locally
@@ -160,5 +147,5 @@ Looked up with `gh api` on 2026-12-19 (read-only):
 | Crate | Done | Could not verify | Needs the user |
 |---|---|---|---|
 | `diskkit` | `Cargo.toml` metadata, `include` list, `release.yml`, this page; 0.1.0 and 0.2.0 published | `release.yml` has never run; the Trusted Publishing page not re-read | whether to yank 0.1.0, tag `v0.2.0`, add the trusted-publisher entry |
-| `diskkit-cli` | metadata set; 0.1.0 and 0.2.0 published; the workflow checks its version and `diskkit` requirement | whether a trusted-publisher entry exists | whether to yank 0.1.0, add the trusted-publisher entry |
+| `diskkit-cli` | 0.1.0 and 0.2.0 published; folded into `diskkit` | nothing further | whether to yank or deprecate it |
 | `diskkit-vhdx-cli` | 0.1.0 and 0.2.0 published; removed from the tree | nothing further | whether to yank or deprecate it |

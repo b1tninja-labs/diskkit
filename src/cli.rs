@@ -1,27 +1,24 @@
 //! The inspection behind `diskkit-cli`: [`inspect`] over any [`ByteSource`], and the JSON and table renderings of its
 //! [`Report`]. `docs/cli.md` is the contract.
 //!
-//! The file is opened by [`FileSource`], `diskkit`'s read-only adapter (its `std` feature), re-exported here.
-//! [`inspect`] itself takes any [`ByteSource`], so the `vhdkit` feature of the binary runs it over the virtual disk of a VHDX.
+//! Built with the `cli` feature. This module does no I/O: the binary opens the file through
+//! [`FileSource`](crate::file::FileSource), and [`inspect`] takes any [`ByteSource`], so with the `vhdkit` feature it
+//! also runs over the virtual disk of a VHDX.
 
-use std::fmt::Write as _;
+use core::fmt::Write as _;
 
-pub use diskkit::file::FileSource;
-use diskkit::gpt;
-use diskkit::probe::{self, Kind};
-use diskkit::readers::{
+use crate::gpt;
+use crate::probe::{self, Kind};
+use crate::readers::{
     Caps, GptCaps, ReadError, read_apm, read_gpt_probing, read_mbr_with_block_size,
 };
-use diskkit::source::ByteSource;
+use crate::source::ByteSource;
 
 /// The most partitions reported; more are dropped and a `truncated` note is added.
 pub const MAX_PARTITIONS: usize = 1024;
 
 /// The longest name or type string, in characters, that the table prints.
 pub const MAX_CELL_CHARS: usize = 64;
-
-#[cfg(not(any(windows, unix)))]
-compile_error!("diskkit-cli reads by position and supports only Windows and Unix targets");
 
 /// The caps and the MBR block size [`inspect`] passes to the readers.
 #[derive(Clone, Copy, Debug)]

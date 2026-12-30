@@ -24,6 +24,9 @@ jobs:
       # The `vhdkit` adapter without `std`: the two features are independent.
       - run: cargo clippy --all-targets --features vhdkit -- -D warnings
       - run: cargo test --features vhdkit
+      # The command line without `vhdkit`: the binary then has no third-party code.
+      - run: cargo clippy --all-targets --features cli -- -D warnings
+      - run: cargo test --features cli
   msrv:
     runs-on: ubuntu-latest
     steps:
@@ -32,22 +35,3 @@ jobs:
       # on the command line (`+1.85` overrides the file).
       - uses: dtolnay/rust-toolchain@1.85
       - run: cargo +1.85 test --all-features
-  cli:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: diskkit-cli
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - run: cargo fmt --check
-      # Without and with the `vhdkit` feature: the first build has no third-party code.
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
-      - run: cargo clippy --all-targets --all-features -- -D warnings
-      - run: cargo test --all-features
-      - run: cargo doc --no-deps --all-features
-        env:
-          RUSTDOCFLAGS: -D warnings

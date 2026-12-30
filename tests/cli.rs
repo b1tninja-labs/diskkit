@@ -1,10 +1,12 @@
 //! Process-boundary tests: hand-built images (from `docs/sources.md`, no real image, no specification vector exists) are
 //! written to a unique temp directory and the built binary is run over them. A real image is never required.
+#![cfg(all(feature = "cli", any(windows, unix)))]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use diskkit_cli::{FileSource, Options, Outcome, Part, Report, inspect};
+use diskkit::cli::{Options, Outcome, Part, Report, inspect};
+use diskkit::file::FileSource;
 
 /// A unique temp directory, removed on drop.
 struct Dir(PathBuf);

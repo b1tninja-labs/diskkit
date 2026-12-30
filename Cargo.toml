@@ -18,6 +18,14 @@ std = []
 # `diskkit::vhdx::VhdxDisk`, the virtual disk of a `vhdkit` image as a `ByteSource`. The only dependency of the crate.
 vhdkit = ["dep:vhdkit"]
 
+# `diskkit::cli` and the `diskkit-cli` binary: `cargo install diskkit --features cli`. With `vhdkit` too it reads `.vhdx`.
+cli = ["std"]
+
+[[bin]]
+name = "diskkit-cli"
+path = "src/bin/diskkit-cli/main.rs"
+required-features = ["cli"]
+
 [dependencies]
 vhdkit = { version = "0.1.1", optional = true }
 

@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-- `diskkit-cli` gains a `vhdkit` feature, off by default, that reads a `.vhdx` as its virtual disk. It replaces the
-  `diskkit-vhdx-cli` crate and its `diskkit-vhdx` binary, which are removed from the tree (0.1.0 and 0.2.0 stay on
-  crates.io).
+- New `cli` feature: `diskkit::cli` and the `diskkit-cli` binary (`cargo install diskkit --features cli`). With
+  `vhdkit` too the binary reads a `.vhdx` as its virtual disk. This replaces the crates `diskkit-cli` (library path
+  `diskkit_cli::` is now `diskkit::cli::`; its `FileSource` re-export is `diskkit::file::FileSource`) and
+  `diskkit-vhdx-cli` with its `diskkit-vhdx` binary. Both are removed from the tree; 0.1.0 and 0.2.0 stay on crates.io.
 - New `vhdkit` feature, off by default: `vhdx::VhdxDisk` presents the virtual disk of an opened `vhdkit` image as a
   `ByteSource` (`vhdx.consumer`). It adds the crate's one, optional, dependency (`vhdkit` 0.1.1, Apache-2.0, MSRV 1.85);
   `diskkit::vhdx::vhdkit` re-exports it. `vhdkit` does not depend on `diskkit`. Tested on hand-built images only.

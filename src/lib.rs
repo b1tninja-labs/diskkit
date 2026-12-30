@@ -1,6 +1,8 @@
 #![doc = include_str!("../README.md")]
 
 pub mod apm;
+#[cfg(feature = "cli")]
+pub mod cli;
 pub mod crc;
 #[cfg(all(feature = "std", any(windows, unix)))]
 pub mod file;

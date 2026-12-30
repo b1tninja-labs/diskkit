@@ -1,10 +1,10 @@
-//! Process-boundary tests of a `.vhdx` argument, behind the `vhdkit` feature. The images are hand-built by the
-//! library's own test builder (`../../tests/common/vhdx.rs`), not written by Windows. A real image is never required:
+//! Process-boundary tests of a `.vhdx` argument, behind the `cli` and `vhdkit` features. The images are hand-built
+//! by the library's own test builder (`common/vhdx.rs`), not written by Windows. A real image is never required:
 //! the last test returns at once unless `DISKKIT_VHDX_TEST_IMAGE` is set.
-#![cfg(feature = "vhdkit")]
+#![cfg(all(feature = "cli", feature = "vhdkit", any(windows, unix)))]
 
 #[allow(dead_code)]
-#[path = "../../tests/common/vhdx.rs"]
+#[path = "common/vhdx.rs"]
 mod common;
 
 use std::path::PathBuf;

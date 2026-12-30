@@ -2,7 +2,7 @@ name: release
 # Publishes to crates.io with Trusted Publishing (OIDC): no API token is stored in this repository.
 # It runs only when a version tag is pushed, and only after the checks below pass and the `release` environment
 # (required reviewer, `v*` tag policy) is approved. See docs/publishing.md for the owner's steps.
-# Published: diskkit and diskkit-cli.
+# Published: diskkit, with its command line behind the `cli` feature.
 #
 # Action pins, looked up with `gh api` (read-only) on 2026-12-19:
 #   actions/checkout          d23441a... is the v6 tag; v7.0.1 (2026-07-20) is the latest release. Older, left as is.
@@ -25,7 +25,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: rustfmt, clippy
-      - name: The tag names the version of both published crates, and the CLI needs exactly that diskkit
+      - name: The tag names the crate's version
         run: |
           python3 - <<'PY'
           import os, re, sys, tomllib
@@ -35,45 +35,28 @@ jobs:
           if not m:
               sys.exit(f"tag {ref} is not refs/tags/vX.Y.Z")
           want = m.group(1)
-          root = tomllib.load(open("Cargo.toml", "rb"))["package"]
-          cli = tomllib.load(open("diskkit-cli/Cargo.toml", "rb"))["package"]
-          dep = tomllib.load(open("diskkit-cli/Cargo.toml", "rb"))["dependencies"]["diskkit"]
-          errors = []
-          if root["version"] != want:
-              errors.append(f"diskkit version {root['version']} != tag {want}")
-          if cli["version"] != want:
-              errors.append(f"diskkit-cli version {cli['version']} != tag {want}")
-          if not isinstance(dep, dict):
-              errors.append("diskkit-cli's diskkit dependency is not a table with version and features")
-          else:
-              req = dep.get("version", "")
-              # `X.Y.Z` and `^X.Y.Z` both mean ">= X.Y.Z, compatible"; the floor must be the version published
-              # now, since only that diskkit has the `std` feature diskkit-cli uses.
-              if re.sub(r"^[\^=]\s*", "", req) != want:
-                  errors.append(f"diskkit-cli depends on diskkit {req!r}, not {want}")
-              if "std" not in dep.get("features", []):
-                  errors.append("diskkit-cli's diskkit dependency lacks features = [\"std\"]")
-          if errors:
-              sys.exit("\n".join(errors))
-          print(f"tag v{want}: diskkit, diskkit-cli and the dependency agree")
+          have = tomllib.load(open("Cargo.toml", "rb"))["package"]["version"]
+          if have != want:
+              sys.exit(f"diskkit version {have} != tag {want}")
+          print(f"tag v{want} matches diskkit")
           PY
-      - name: Neither version is already on crates.io
+      - name: The version is not already on crates.io
         run: |
           version="${GITHUB_REF#refs/tags/v}"
-          for crate in diskkit diskkit-cli; do
-            code="$(curl -s -o /dev/null -w '%{http_code}' -A "${CRATES_UA}" "https://crates.io/api/v1/crates/${crate}/${version}")"
-            case "${code}" in
-              404) echo "${crate} ${version}: not on crates.io, free to publish" ;;
-              200) echo "::error::${crate} ${version} is already on crates.io; a published version is immutable. Choose a new version."; exit 1 ;;
-              *) echo "::error::crates.io answered HTTP ${code} for ${crate} ${version}; cannot tell whether it exists"; exit 1 ;;
-            esac
-          done
-      # The checks below are at least as strict as ci.yml (check, msrv and cli jobs).
+          code="$(curl -s -o /dev/null -w '%{http_code}' -A "${CRATES_UA}" "https://crates.io/api/v1/crates/diskkit/${version}")"
+          case "${code}" in
+            404) echo "diskkit ${version}: not on crates.io, free to publish" ;;
+            200) echo "::error::diskkit ${version} is already on crates.io; a published version is immutable. Choose a new version."; exit 1 ;;
+            *) echo "::error::crates.io answered HTTP ${code} for diskkit ${version}; cannot tell whether it exists"; exit 1 ;;
+          esac
+      # The checks below are at least as strict as ci.yml (check and msrv jobs).
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo clippy --all-targets --all-features -- -D warnings
       - run: cargo test
       - run: cargo test --all-features
+      - run: cargo clippy --all-targets --features cli -- -D warnings
+      - run: cargo test --features cli
       - run: cargo doc --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
@@ -87,19 +70,6 @@ jobs:
           cargo +1.85 test --all-features
       # A real package: builds the packaged copy, so a packaging failure shows here and not during publish.
       - run: cargo package
-      - name: The command-line crate (a separate crate that depends on diskkit by path and version)
-        working-directory: diskkit-cli
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets -- -D warnings
-          cargo test
-          cargo clippy --all-targets --all-features -- -D warnings
-          cargo test --all-features
-          RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
-          # Only a listing: a real `cargo package` would resolve diskkit from crates.io, where the new version
-          # does not exist until the publish job has run, so it cannot verify here. The publish job's own
-          # `cargo publish` for this crate builds it against the registry after diskkit is uploaded.
-          cargo package --list
   publish:
     needs: verify
     runs-on: ubuntu-latest
@@ -109,26 +79,13 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - name: Neither version is on crates.io yet (checked again after the approval wait)
+      - name: The version is not on crates.io yet (checked again after the approval wait)
         run: |
           version="${GITHUB_REF#refs/tags/v}"
-          for crate in diskkit diskkit-cli; do
-            code="$(curl -s -o /dev/null -w '%{http_code}' -A "${CRATES_UA}" "https://crates.io/api/v1/crates/${crate}/${version}")"
-            test "${code}" = 404 || { echo "::error::${crate} ${version}: crates.io answered HTTP ${code}; refusing to publish"; exit 1; }
-          done
+          code="$(curl -s -o /dev/null -w '%{http_code}' -A "${CRATES_UA}" "https://crates.io/api/v1/crates/diskkit/${version}")"
+          test "${code}" = 404 || { echo "::error::diskkit ${version}: crates.io answered HTTP ${code}; refusing to publish"; exit 1; }
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
-      # Dependency order: the library first, then the command-line crate that depends on it.
       - run: cargo publish
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-      - name: Publish the command-line crate once the index has the library
-        working-directory: diskkit-cli
-        run: |
-          for attempt in 1 2 3 4 5 6; do
-            cargo publish && exit 0
-            sleep 20
-          done
-          exit 1
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

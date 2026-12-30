@@ -570,7 +570,10 @@ fn core_has_no_io_and_no_unsafe() {
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {
-                stack.push(path);
+                // The binary is not the library: it opens a file and prints. It is built only with `cli`.
+                if path != std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/bin")) {
+                    stack.push(path);
+                }
             } else if path.extension().is_some_and(|e| e == "rs") {
                 seen += 1;
                 let text = std::fs::read_to_string(&path).unwrap();
@@ -604,6 +607,11 @@ fn core_has_no_io_and_no_unsafe() {
     assert!(
         manifest.contains("\ndefault = []\n"),
         "no feature is on by default"
+    );
+    assert!(
+        manifest
+            .contains("path = \"src/bin/diskkit-cli/main.rs\"\nrequired-features = [\"cli\"]\n"),
+        "the binary must stay behind the `cli` feature"
     );
     // With no feature on there is no dependency: the one there is, is optional and behind `vhdkit`.
     let dependencies = manifest

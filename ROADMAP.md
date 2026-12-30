@@ -80,7 +80,7 @@ sources are not in the corpus and were read from web pages and code. No row is b
 
 | Tool | What it does | Exists | Left |
 |---|---|---|---|
-| `diskkit-cli inspect <image>` | lists the partitions of a raw image (MBR, GPT, APM) as a table or one line of JSON; read-only; exit codes 0, 1, 2, 3; no third-party dependencies | built and merged: 16 tests; run on Linux on an `sfdisk`-written image; run through the VHDX binary on a real Windows disk | a macOS run; a real APM image; an MBR from a real 4Kn drive |
+| `diskkit-cli inspect <image>` (feature `cli`) | lists the partitions of a raw image (MBR, GPT, APM) as a table or one line of JSON; read-only; exit codes 0, 1, 2, 3; no third-party dependencies | built and merged: 22 tests; run on Linux on an `sfdisk`-written image; run through the VHDX binary on a real Windows disk | a macOS run; a real APM image; an MBR from a real 4Kn drive |
 | `diskkit-cli inspect <file.vhdx>` (feature `vhdkit`; was `diskkit-vhdx`) | the same through `vhdkit`; a differencing image is refused (exit 3) | built: 6 tests on hand-built images; `diskkit-vhdx` 0.2.0 was run on the Windows Server 2025 evaluation disk: GPT, 512-byte blocks, primary copy used and agreeing, three partitions; this form not run on it | a run on the real disk |
 
 The tools are not rows of the matrix above: they add no obligation to the library, and `docs/cli.md` is their design.

@@ -1,13 +1,18 @@
 # Command-line front ends
 
-One binary looks at the partition table of one disk image and prints what it finds. It is a separate crate, outside
-the root package, so the `diskkit` library keeps `unsafe` forbidden and does no I/O (`AGENTS.md`, invariant 2). It is
-published on crates.io at 0.2.0 (2026-12-21; 0.1.0 from 2026-12-05 is still there; `docs/publishing.md`). It follows the shape of `vhdkit-cli` (one bounded, read-only look at one file), but the output
-format is their own.
+One binary, `diskkit-cli`, looks at the partition table of one disk image and prints what it finds. It is the `cli`
+feature of the `diskkit` crate, so the library keeps `unsafe` forbidden and does no I/O (`AGENTS.md`, invariant 2): only
+the binary under `src/bin/` opens a file.
 
-| Binary | Crate | Looks at | Status |
+    cargo install diskkit --features cli          # add ,vhdkit to read .vhdx
+
+No release has the feature yet. Up to 0.2.0 the binary is the separate `diskkit-cli` crate on crates.io, which installs
+a binary of the same name; uninstall it first. It follows the shape of `vhdkit-cli` (one bounded, read-only look at one
+file), but the output format is its own.
+
+| Binary | Feature | Looks at | Status |
 |---|---|---|---|
-| `diskkit-cli` | `diskkit-cli/` | a raw disk image file; with the `vhdkit` feature also the virtual disk inside a `.vhdx` | exists |
+| `diskkit-cli` | `cli` | a raw disk image file; with `vhdkit` also the virtual disk inside a `.vhdx` | exists |
 
 ## `diskkit-cli`
 
@@ -21,10 +26,9 @@ format is their own.
 - `--max-array-bytes N` is `GptCaps::max_array_bytes` (default 1 MiB): the largest GPT entry array that is read.
 - `--max-links N` is `Caps::max_links` (default 128): the most extended boot records read in total.
 
-The crate is a library plus the binary. `diskkit_cli::FileSource` is the read-only file source (`diskkit::file::FileSource`,
-the library's `std` feature, re-exported), `diskkit_cli::inspect`
-runs over any `diskkit::ByteSource` and returns a `Report`, and `Report::render_json` and `Report::render_table` print
-it. `main.rs` only parses arguments and maps the outcome to an exit code.
+`diskkit::cli::inspect` runs over any `diskkit::ByteSource` and returns a `Report`; `Report::render_json` and
+`Report::render_table` print it. `src/bin/diskkit-cli/main.rs` only parses arguments, opens
+`diskkit::file::FileSource` and maps the outcome to an exit code.
 
 ### Detection and reading
 
@@ -126,11 +130,11 @@ given, and the person who knows the disk is a 4Kn disk says so. A wrong size is 
 
 ### Tests
 
-`diskkit-cli/tests/cli.rs` writes hand-built images (an MBR with one partition; a minimal GPT pair whose CRCs come from
+`tests/cli.rs` writes hand-built images (an MBR with one partition; a minimal GPT pair whose CRCs come from
 a bit-by-bit reference; an APM with `Apple_Free`) to a unique temp directory and runs the built binary: exact JSON text,
 the table, exit codes 0, 1, 2 and 3, a zero-byte file, a missing file, a directory, the 1024-partition cap, that the file
 is unchanged afterwards, table sanitising, JSON escaping of the bidirectional and separator characters (exact text, and
-Python's `json` module when `python3` or `python` is on the path), and `--block-size 4096` on a hand-built MBR. No real image is needed. Run from `diskkit-cli/`:
+Python's `json` module when `python3` or `python` is on the path), and `--block-size 4096` on a hand-built MBR. No real image is needed. Run from the root with `--features cli`:
 
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
@@ -139,10 +143,10 @@ Python's `json` module when `python3` or `python` is on the path), and `--block-
 
 ## `diskkit-vhdx`
 
-Folded into `diskkit-cli` (not yet released). The `diskkit-vhdx` binary and the `diskkit-vhdx-cli` crate are no longer
+Folded into `diskkit-cli`, itself now a feature of `diskkit` (not yet released). The `diskkit-vhdx` binary and the `diskkit-vhdx-cli` crate are no longer
 in the tree; their 0.1.0 and 0.2.0 releases stay on crates.io.
 
-    cargo run --features vhdkit -- inspect [--format table|json] [--max-array-bytes N] [--max-links N] <file.vhdx>
+    cargo run --features cli,vhdkit -- inspect [--format table|json] [--max-array-bytes N] [--max-links N] <file.vhdx>
 
 With the `vhdkit` feature, a path whose extension is `.vhdx` (any case) is opened with `vhdkit::disk::Image::open` over
 the read-only `FileSource` and inspected through `diskkit::vhdx::VhdxDisk`, so the report is of the **virtual disk** and
@@ -162,7 +166,7 @@ behind a feature, so the reason is gone.
 
 ### Tests
 
-`diskkit-cli/tests/vhdx.rs` runs the binary over images from the library's own builder (`tests/common/vhdx.rs`, after
+`tests/cli_vhdx.rs` runs the binary over images from the library's own builder (`tests/common/vhdx.rs`, after
 `vhdkit`'s test writer; not written by Windows): an MBR at 512 and 4096 bytes (exit 0, the exact JSON), an empty disk
 (exit 2), a differencing child, a file of zeros (exit 3), a missing file and `--block-size` (exit 1). One more test runs
 only when `DISKKIT_VHDX_TEST_IMAGE` names a real VHDX.
@@ -179,4 +183,4 @@ only when `DISKKIT_VHDX_TEST_IMAGE` names a real VHDX.
 | Register the crates in `PORTFOLIO.md` / `projecthub` | left (coordinator) |
 | `--block-size` (512 or 4096) for MBR | exists (2026-12-19) |
 | `--max-apm-blocks`, a differencing chain with an explicit `--parent` | left, not planned |
-| Linux run | `diskkit-cli` tests and a run on an `sfdisk`-written image (WSL, 2026-12-13); `.vhdx` input runs in CI's tests |
+| Linux run | the `diskkit-cli` crate's tests and a run on an `sfdisk`-written image (WSL, 2026-12-13); the tests run in CI |

@@ -26,8 +26,8 @@ Run these from this directory; all four must pass before a change is done.
 Run clippy, test and doc a second time with `--all-features`: `FileSource` and its test are behind `std`,
 `VhdxDisk` and its test behind `vhdkit`.
 
-The command-line crate is separate: run the same four commands inside `diskkit-cli/`, then clippy and test again with
-`--all-features` (`.vhdx` input is behind its `vhdkit` feature). `docs/cli.md` is its design.
+The command line is the `cli` feature (`src/cli.rs`, `src/bin/diskkit-cli/`), so the `--all-features` run covers it;
+also run `cargo test --features cli`, the build without `vhdkit`. `docs/cli.md` is its design.
 
 `python -m projecthub shells verify --rust D:/code/diskkit` runs the gate set in one pass once the coordinator has
 registered the project. `cargo test` reports the `#[ignore]` stubs as ignored; that is the expected state of `[open]` rows.

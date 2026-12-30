@@ -1,6 +1,6 @@
 //! `diskkit-cli inspect [--format table|json] [--block-size 512|4096] [--max-array-bytes N] [--max-links N] <path>`
 //!
-//! Parses arguments, calls [`diskkit_cli::inspect`] over a read-only [`diskkit_cli::FileSource`] and maps the outcome
+//! Parses arguments, calls [`diskkit::cli::inspect`] over a read-only [`diskkit::file::FileSource`] and maps the outcome
 //! to an exit code. Everything on stdout is the report; diagnostics go to stderr only. See `docs/cli.md`.
 //!
 //! Exit codes: 0 read; 1 usage or I/O error (nothing on stdout); 2 not a recognised partition table (report still
@@ -12,7 +12,8 @@
 use std::io::Write as _;
 use std::process::ExitCode;
 
-use diskkit_cli::{FileSource, Options, inspect};
+use diskkit::cli::{Options, inspect};
+use diskkit::file::FileSource;
 
 #[cfg(feature = "vhdkit")]
 mod vhdx;

@@ -106,7 +106,7 @@ It never repairs a table, restores a GPT copy, writes, or follows anything. It d
 (a partition table never parses a file system). It does not interpret a hybrid MBR. It does not check the CRC of a GPT
 header beyond what the readers do. It does not guess the block size of an MBR (below), has no `--max-apm-blocks`,
 and no machine-readable error line: a failure to open is exit 1 and stderr only. It does not open a compressed or
-container format; that is the second binary.
+container format, apart from a `.vhdx` with the `vhdkit` feature (below).
 
 ### MBR block size
 
@@ -134,12 +134,12 @@ given, and the person who knows the disk is a 4Kn disk says so. A wrong size is 
 a bit-by-bit reference; an APM with `Apple_Free`) to a unique temp directory and runs the built binary: exact JSON text,
 the table, exit codes 0, 1, 2 and 3, a zero-byte file, a missing file, a directory, the 1024-partition cap, that the file
 is unchanged afterwards, table sanitising, JSON escaping of the bidirectional and separator characters (exact text, and
-Python's `json` module when `python3` or `python` is on the path), and `--block-size 4096` on a hand-built MBR. No real image is needed. Run from the root with `--features cli`:
+Python's `json` module when `python3` or `python` is on the path), and `--block-size 4096` on a hand-built MBR. No real image is needed. Run from the root:
 
     cargo fmt --check
-    cargo clippy --all-targets -- -D warnings
-    cargo test
-    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+    cargo clippy --all-targets --features cli -- -D warnings
+    cargo test --features cli
+    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --features cli
 
 ## `diskkit-vhdx`
 
@@ -156,8 +156,9 @@ stderr and nothing on stdout: a parent chain would need a path from the image's 
 text, and the tool opens no other file. A pending log is not replayed. Without the feature a `.vhdx` is read as a raw
 file, as before.
 
-One difference from `diskkit-vhdx` 0.2.0: any `vhdkit` read error inside the virtual disk, a truncated file included,
-is now a failed read and no longer an out-of-range one.
+Differences from `diskkit-vhdx` 0.2.0: any `vhdkit` read error inside the virtual disk, a truncated file included,
+is now a failed read and no longer an out-of-range one. `diskkit-vhdx` opened whatever file it was given as a VHDX; this
+binary does so only for the `.vhdx` extension, so a VHDX under any other name is read as a raw file.
 
 ### Why a second crate
 

@@ -570,8 +570,10 @@ fn core_has_no_io_and_no_unsafe() {
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {
-                // The binary is not the library: it opens a file and prints. It is built only with `cli`.
-                if path != std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/bin")) {
+                // The binary is not the library: it opens a file and prints. It is built only with `cli`. Only its own
+                // directory is skipped: Cargo would build any other file under `src/bin` with no feature on.
+                let binary = concat!(env!("CARGO_MANIFEST_DIR"), "/src/bin/diskkit-cli");
+                if path != std::path::Path::new(binary) {
                     stack.push(path);
                 }
             } else if path.extension().is_some_and(|e| e == "rs") {

@@ -9,6 +9,9 @@
 //! With the `vhdkit` feature a path ending in `.vhdx` is read as a VHDX and the report is of its virtual disk. A VHDX
 //! that is refused (invalid, a parent chain, unreadable) is exit 3 with one line on stderr and nothing on stdout.
 
+#[cfg(not(any(windows, unix)))]
+compile_error!("diskkit-cli reads by position and supports only Windows and Unix targets");
+
 use std::io::Write as _;
 use std::process::ExitCode;
 

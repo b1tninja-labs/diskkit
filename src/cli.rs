@@ -2,8 +2,8 @@
 //! [`Report`]. `docs/cli.md` is the contract.
 //!
 //! Built with the `cli` feature. This module does no I/O: the binary opens the file through
-//! [`FileSource`](crate::file::FileSource), and [`inspect`] takes any [`ByteSource`], so with the `vhdkit` feature it
-//! also runs over the virtual disk of a VHDX.
+//! `diskkit::file::FileSource` (not linked: that module exists only on Windows and Unix), and [`inspect`] takes any
+//! [`ByteSource`], so with the `vhdkit` feature it also runs over the virtual disk of a VHDX.
 
 use core::fmt::Write as _;
 

@@ -85,7 +85,9 @@ are not recorded here as done or not.
 
 ## What would ship (`cargo package --list`, 2026-12-05; root crate re-listed 2026-12-16)
 
-`diskkit`: `Cargo.toml`, `Cargo.lock`, `Cargo.toml.orig`, `.cargo_vcs_info.json`, `LICENSE`, `README.md`,
+`diskkit` with the `cli` feature folded in (listed 2027-01-01, 55 files): the files below, and also `src/cli.rs`,
+`src/bin/diskkit-cli/`, `src/vhdx.rs`, `docs/test-images.md` and every file under `tests/common/`. The 2026-12-16 list,
+kept as the record: `Cargo.toml`, `Cargo.lock`, `Cargo.toml.orig`, `.cargo_vcs_info.json`, `LICENSE`, `README.md`,
 `CHANGELOG.md`, `PLAN.md`, `ROADMAP.md`, `docs/cli.md`, `docs/layout.md`, `docs/msrv.md`, `docs/publishing.md`,
 `docs/sources.md`, every file under `src/`, the test sources `tests/*.rs`, `tests/common/mod.rs` and
 `tests/common/gpt4096/` (38 files on 2026-12-16; the 2026-12-05 list was 34). The list comes from the `include` entry in
@@ -121,14 +123,15 @@ Bump `version` in `Cargo.toml`, commit, tag `v<version>` and push the tag (the o
 - **verify** fails when crates.io already has that version (a read-only request to
   `https://crates.io/api/v1/crates/diskkit/<version>` with a descriptive User-Agent; HTTP 404 passes, 200 fails, anything
   else fails because the answer is unknown);
-- **verify** runs at least what `ci.yml` runs: fmt, clippy and test with no feature, with all, and with `cli` alone, doc
+- **verify** runs at least what `ci.yml` runs: fmt, clippy and test with no feature, with all, with `vhdkit` alone and with `cli` alone, doc
   with `-D warnings`, the MSRV (1.85) test, and a real `cargo package`;
 - **publish** waits for the `release` environment approval, repeats the version-exists check, takes a short-lived token
   from `rust-lang/crates-io-auth-action` and runs `cargo publish`.
 
 A published version cannot be deleted from crates.io, only yanked, so these checks and the approval are the safety. The
 workflow has never run; nothing in it was exercised on a runner, and the shell and Python steps were checked locally
-only (the tag logic against `v0.1.0`, `v0.1.1` and a malformed tag; the crates.io status codes with `curl`).
+only (on 2027-01-01: the tag script against `v0.2.0`, `v0.3.0`, `v0.2.0-rc1` and a branch ref; the crates.io request
+with `curl`, 200 for 0.2.0 and 404 for an unused version; `cargo package`).
 
 ## Pinned actions
 

@@ -605,7 +605,12 @@ fn core_has_no_io_and_no_unsafe() {
         lib.contains("#[cfg(all(feature = \"std\", any(windows, unix)))]\npub mod file;\n"),
         "`mod file` must stay behind the `std` feature"
     );
-    let manifest = include_str!("../Cargo.toml").replace('\r', "");
+    // In a packaged crate Cargo rewrites Cargo.toml and keeps what was written here as Cargo.toml.orig.
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = std::fs::read_to_string(dir.join("Cargo.toml.orig"))
+        .or_else(|_| std::fs::read_to_string(dir.join("Cargo.toml")))
+        .unwrap()
+        .replace('\r', "");
     assert!(
         manifest.contains("\ndefault = []\n"),
         "no feature is on by default"
